@@ -89,7 +89,7 @@ mod signals;
 mod types;
 
 pub use binance::BinanceCredentials;
-pub use feed::step_once;
+pub use feed::{fetch_live_marks_fast, step_once};
 pub use live_exec::{flatten_all, preflight_live};
 pub use signals::{classify_binance_contract, compute_indicators};
 #[cfg(test)]

@@ -183,16 +183,31 @@ body::before {
   align-items: center;
   gap: 8px;
 }
-.pm-countdown {
+.pm-countdown, .pm-fresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--ink-2);
   background: rgba(10, 17, 27, 0.56);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
-  padding: 5px 11px;
+  padding: 5px 10px;
   white-space: nowrap;
 }
+.pm-fresh .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.pm-fresh.ok { border-color: var(--pos-bd); color: var(--pos-bright); }
+.pm-fresh.ok .dot { background: var(--pos); box-shadow: 0 0 6px var(--pos); }
+.pm-fresh.warn { border-color: var(--warn-bd); color: #fbbf24; }
+.pm-fresh.warn .dot { background: var(--warn); }
+.pm-fresh.stale { border-color: var(--neg-bd); color: var(--neg-bright); }
+.pm-fresh.stale .dot { background: var(--neg); }
 
 /* Main Centered Container */
 .pm-main {

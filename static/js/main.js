@@ -77,7 +77,11 @@ const initTab = ["board", "activity", "settings"].includes(location.hash.replace
 syncTabButtons(initTab);
 app.mount(viewEl, initTab);
 
-// Auto-poll every 20s when tab visible
+// Auto-poll every 10s when tab visible, and immediately on returning to tab
 setInterval(() => {
   if (!document.hidden) app.poll().catch(() => {});
-}, 20_000);
+}, 10_000);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) app.poll().catch(() => {});
+});

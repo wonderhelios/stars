@@ -10,6 +10,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -22,6 +23,8 @@ pub struct AppState {
     pub shadow_path: Arc<PathBuf>,
     pub live_path: Arc<PathBuf>,
     pub limitoco_gate: Arc<Mutex<()>>,
+    /// Short-lived (5s) public Binance mark-price cache for real-time open-position PnL on UI refresh.
+    pub live_marks: Arc<Mutex<(i64, HashMap<String, f64>)>>,
 }
 
 impl AppState {

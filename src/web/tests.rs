@@ -26,6 +26,7 @@ mod web_tests {
             shadow_path: Arc::new(shadow_path),
             live_path: Arc::new(live_path),
             limitoco_gate: Arc::new(Mutex::new(())),
+            live_marks: Arc::new(Mutex::new((0, std::collections::HashMap::new()))),
         };
         (st, dir)
     }

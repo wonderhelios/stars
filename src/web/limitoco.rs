@@ -12,6 +12,38 @@ use serde_json::json;
 pub(super) async fn limitoco_status(State(state): State<AppState>) -> Response {
     let mut snap = state.limitoco.lock().await.clone();
     snap.refresh_credential_status();
+
+    // Refresh real-time mark prices (5s cached) whenever positions or pending orders exist
+    // so open-position mark_px, unreal_pnl, unreal_r, and OCO progress bar are always live.
+    if !snap.positions.is_empty() || !snap.pending.is_empty() {
+        let now = crate::limitoco::now_ms();
+        let cached = {
+            let g = state.live_marks.lock().await;
+            if now - g.0 < 5_000 && !g.1.is_empty() {
+                Some((g.0, g.1.clone()))
+            } else {
+                None
+            }
+        };
+        let marks_opt = if let Some(hit) = cached {
+            Some(hit)
+        } else if let Ok(fresh) = crate::limitoco::fetch_live_marks_fast(&snap.config.proxy_url).await {
+            if !fresh.is_empty() {
+                let mut g = state.live_marks.lock().await;
+                *g = (now, fresh.clone());
+                Some((now, fresh))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((m_ts, marks)) = marks_opt {
+            snap.recompute_stats(&marks, m_ts, false);
+            snap.last_update = snap.last_update.max(m_ts);
+        }
+    }
+
     Json(snap).into_response()
 }
 

@@ -144,6 +144,45 @@ async fn get_json_retry(client: &reqwest::Client, url: &str) -> Result<Value> {
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("请求失败: {url}")))
 }
 
+pub async fn fetch_live_marks_fast(proxy_url: &str) -> Result<HashMap<String, f64>> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .user_agent("stars-limitoco-rust/1.0");
+    let proxy = if !proxy_url.trim().is_empty() {
+        proxy_url.trim().to_string()
+    } else {
+        std::env::var("BINANCE_PROXY")
+            .or_else(|_| std::env::var("HTTPS_PROXY"))
+            .or_else(|_| std::env::var("https_proxy"))
+            .unwrap_or_default()
+    };
+    if !proxy.is_empty() {
+        builder = builder.proxy(reqwest::Proxy::all(&proxy)?);
+    }
+    let client = builder.build()?;
+    let base = fapi_base();
+    let resp = client.get(format!("{base}/fapi/v1/premiumIndex")).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}", resp.status());
+    }
+    let v: Value = resp.json().await?;
+    let mut out = HashMap::new();
+    if let Some(arr) = v.as_array() {
+        for item in arr {
+            let sym = item.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_uppercase();
+            let mp = item
+                .get("markPrice")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if !sym.is_empty() && mp > 0.0 {
+                out.insert(sym, mp);
+            }
+        }
+    }
+    Ok(out)
+}
+
 async fn fetch_premium_marks(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
     let v = get_json_retry(client, &format!("{base}/fapi/v1/premiumIndex")).await?;
     let mut out = HashMap::new();

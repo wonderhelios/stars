@@ -7,7 +7,7 @@ pub fn spawn_all(state: &AppState) {
     let st = state.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
             let should_run = st.limitoco.lock().await.config.running;
             if !should_run {
                 continue;

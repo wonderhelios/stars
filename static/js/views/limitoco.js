@@ -44,17 +44,36 @@ export function createLimitOcoView() {
 
   function updateCountdown() {
     const el = document.getElementById("nav-countdown");
-    if (!el || !data?.next_bar_ms) return;
-    const rem = Math.max(0, data.next_bar_ms - Date.now());
-    const mins = Math.floor(rem / 60000);
-    const secs = Math.floor((rem % 60000) / 1000);
-    el.textContent = `下根 1h ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    if (el && data?.next_bar_ms) {
+      const rem = Math.max(0, data.next_bar_ms - Date.now());
+      const mins = Math.floor(rem / 60000);
+      const secs = Math.floor((rem % 60000) / 1000);
+      el.textContent = `下根 1h ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+    const fEl = document.getElementById("nav-freshness");
+    const fTxt = document.getElementById("nav-fresh-txt");
+    if (fEl && fTxt && data) {
+      const syncTs = Math.max(Number(data.last_live_sync_ms) || 0, Number(data.last_update) || 0);
+      if (!syncTs) {
+        fEl.className = "pm-fresh";
+        fTxt.textContent = "未同步";
+      } else {
+        const ageSec = Math.max(0, Math.floor((Date.now() - syncTs) / 1000));
+        const ageStr = ageSec < 60 ? `${ageSec}s前` : ageSec < 3600 ? `${Math.floor(ageSec / 60)}m前` : `${Math.floor(ageSec / 3600)}h前`;
+        fTxt.textContent = data.running ? ageStr : `暂停 · ${ageStr}`;
+        if (!data.running) fEl.className = "pm-fresh";
+        else if (ageSec <= 75) fEl.className = "pm-fresh ok";
+        else if (ageSec <= 180) fEl.className = "pm-fresh warn";
+        else fEl.className = "pm-fresh stale";
+      }
+    }
   }
 
   async function load() {
     data = await apiGet("/api/limitoco");
     const foot = document.getElementById("foot-updated");
-    if (foot) foot.textContent = `更新 ${fmtBj(Date.now())}`;
+    const syncTs = Math.max(Number(data.last_live_sync_ms) || 0, Number(data.last_update) || 0);
+    if (foot) foot.textContent = `数据同步 ${fmtBj(syncTs || Date.now())}`;
     syncNavbar();
     render();
   }
@@ -197,7 +216,7 @@ export function createLimitOcoView() {
           <div>
             <h2 class="pm-card-title">当前持仓 (${posList.length})</h2>
           </div>
-          <span class="mono muted" style="font-size:12px">浮盈 ${fmtSignedUsd(d.unrealized_pnl)}</span>
+          <span class="mono muted" style="font-size:12px">实时浮盈 <b class="${signCls(d.unrealized_pnl)}">${fmtSignedUsd(d.unrealized_pnl)}</b> · 更新于 ${fmtBj(d.last_update || Date.now()).slice(6)}</span>
         </div>
         ${posList.length ? `
           <div class="oco-grid">
