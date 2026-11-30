@@ -78,11 +78,13 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
     ]
 }
 
+fn d_mode() -> String { "shadow".into() }
+fn d_margin_mode() -> String { "全仓 · 单向".into() }
 fn d_capital() -> f64 { 10_000.0 }
-fn d_tier() -> String { "1.5x".into() }
-fn d_rpt() -> f64 { 0.012 }
-fn d_max_pos_lev() -> f64 { 2.2 }
-fn d_max_gross_lev() -> f64 { 6.0 }
+fn d_tier() -> String { "1.0x".into() }
+fn d_rpt() -> f64 { 0.008 }
+fn d_max_pos_lev() -> f64 { 1.5 }
+fn d_max_gross_lev() -> f64 { 4.5 }
 fn d_true() -> bool { true }
 fn d_max_total_pos() -> usize { 5 }
 fn d_a_max_pos() -> usize { 3 }
@@ -106,6 +108,9 @@ fn d_time_cost() -> f64 { 0.0008 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LimitOcoConfig {
+    /// Execution mode: `"shadow"` (paper ledger) or `"live"` (real Binance USD-M Futures orders).
+    #[serde(default = "d_mode")]
+    pub mode: String,
     #[serde(default)]
     pub running: bool,
     #[serde(default = "d_capital")]
@@ -170,6 +175,7 @@ pub struct LimitOcoConfig {
 impl Default for LimitOcoConfig {
     fn default() -> Self {
         Self {
+            mode: d_mode(),
             running: false,
             capital: d_capital(),
             risk_tier: d_tier(),
@@ -217,6 +223,11 @@ impl LimitOcoConfig {
     }
 
     pub fn sanitize(&mut self) {
+        self.mode = if self.mode.trim().eq_ignore_ascii_case("live") {
+            "live".into()
+        } else {
+            "shadow".into()
+        };
         if !self.capital.is_finite() || self.capital <= 0.0 {
             self.capital = d_capital();
         }
@@ -338,6 +349,12 @@ pub struct OpenPosition {
     pub unreal_r: f64,
     pub progress_pct: f64,
     pub reason: String,
+    #[serde(default)]
+    pub sl_order_id: Option<i64>,
+    #[serde(default)]
+    pub tp_order_id: Option<i64>,
+    #[serde(default)]
+    pub is_live: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -359,6 +376,12 @@ pub struct PendingOrder {
     pub funding_bp: f64,
     pub created_ts: i64,
     pub reason: String,
+    #[serde(default)]
+    pub exchange_order_id: Option<i64>,
+    #[serde(default)]
+    pub client_order_id: Option<String>,
+    #[serde(default)]
+    pub order_qty: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -437,6 +460,18 @@ pub struct SignalOrder {
 pub struct LimitOcoState {
     pub strategy: String,
     pub version: String,
+    #[serde(default = "d_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub api_configured: bool,
+    #[serde(default)]
+    pub masked_key: String,
+    #[serde(default)]
+    pub available_balance: f64,
+    #[serde(default = "d_margin_mode")]
+    pub margin_mode: String,
+    #[serde(default)]
+    pub last_live_sync_ms: i64,
     pub running: bool,
     pub status_text: String,
     pub capital: f64,
@@ -505,6 +540,12 @@ impl LimitOcoState {
         let mut st = Self {
             strategy: STRATEGY_ID.into(),
             version: ENGINE_VERSION.into(),
+            mode: cfg.mode.clone(),
+            api_configured: false,
+            masked_key: String::new(),
+            available_balance: cap,
+            margin_mode: d_margin_mode(),
+            last_live_sync_ms: 0,
             running: cfg.running,
             status_text: if cfg.running { "运行中".into() } else { "待启动".into() },
             capital: cap,
@@ -551,19 +592,31 @@ impl LimitOcoState {
             config: cfg.clone(),
             tier_presets: tier_presets(),
         };
+        st.refresh_credential_status();
         st.log_event(
             ts,
             "INIT",
             "",
             "",
             format!(
-                "初始化纯 Rust 影子账本 · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                "初始化 Limit-OCO V2.1 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0
             ),
         );
         st
+    }
+
+    pub fn refresh_credential_status(&mut self) {
+        if let Some(c) = super::BinanceCredentials::from_env() {
+            self.api_configured = true;
+            self.masked_key = c.masked_key();
+        } else {
+            self.api_configured = false;
+            self.masked_key.clear();
+        }
     }
 
     pub fn load(path: &Path) -> Self {
@@ -574,9 +627,12 @@ impl LimitOcoState {
                     st.config.daily_loss_limit_r = d_daily_loss_r();
                 }
                 st.config.sanitize();
+                st.mode = st.config.mode.clone();
+                st.margin_mode = d_margin_mode();
                 st.strategy = STRATEGY_ID.into();
                 st.version = ENGINE_VERSION.into();
                 st.tier_presets = tier_presets();
+                st.refresh_credential_status();
                 return st;
             }
         }
@@ -596,9 +652,15 @@ impl LimitOcoState {
 
     pub fn sync_config(&mut self, mut cfg: LimitOcoConfig, ts: i64) {
         cfg.sanitize();
+        self.mode = cfg.mode.clone();
         self.running = cfg.running;
-        self.status_text = if cfg.running { "运行中".into() } else { "已暂停".into() };
+        self.status_text = if cfg.running {
+            if cfg.mode == "live" { "实盘运行中".into() } else { "影子运行中".into() }
+        } else {
+            "已暂停".into()
+        };
         self.config = cfg;
+        self.refresh_credential_status();
         self.tier_presets = tier_presets();
         if let Some(a) = self.sleeve_stats.get_mut("A") {
             a.max = self.config.sleeve_a_max_pos;

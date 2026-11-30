@@ -1,8 +1,10 @@
 //! Incremental 1h kline/funding cache and async Binance USD-M market data fetcher.
 
 use super::{
-    classify_binance_contract, compute_indicators, now_ms, Bar1h, BtcRegime, LimitOcoState,
-    COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS, FAPI_BASE_DEFAULT, HOUR_MS, MAX_BARS_CACHE,
+    binance::{parse_symbol_filter, SymbolFilter},
+    classify_binance_contract, compute_indicators, live_exec, now_ms, Bar1h, BtcRegime,
+    LimitOcoState, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS, FAPI_BASE_DEFAULT, HOUR_MS,
+    MAX_BARS_CACHE,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -19,17 +21,19 @@ use tokio::task::JoinSet;
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-struct MarketDataCache {
-    exchange_updated_ms: i64,
-    eligible: HashMap<String, String>,
-    total_perps: usize,
-    excluded_stocks: usize,
-    bars: HashMap<String, Vec<Bar1h>>,
-    funding: HashMap<String, Vec<(i64, f64)>>,
+pub(crate) struct MarketDataCache {
+    pub exchange_updated_ms: i64,
+    pub eligible: HashMap<String, String>,
+    #[serde(default)]
+    pub filters: HashMap<String, SymbolFilter>,
+    pub total_perps: usize,
+    pub excluded_stocks: usize,
+    pub bars: HashMap<String, Vec<Bar1h>>,
+    pub funding: HashMap<String, Vec<(i64, f64)>>,
 }
 
 impl MarketDataCache {
-    fn load(path: &Path) -> Self {
+    pub(crate) fn load(path: &Path) -> Self {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(c) = serde_json::from_slice::<Self>(&bytes) {
                 return c;
@@ -91,7 +95,7 @@ impl MarketDataCache {
     }
 }
 
-fn build_binance_http(proxy_url: &str) -> Result<reqwest::Client> {
+pub(crate) fn build_binance_http(proxy_url: &str) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .pool_max_idle_per_host(16)
@@ -110,7 +114,7 @@ fn build_binance_http(proxy_url: &str) -> Result<reqwest::Client> {
     builder.build().context("创建币安 HTTP 客户端失败")
 }
 
-fn fapi_base() -> String {
+pub(crate) fn fapi_base() -> String {
     std::env::var("BINANCE_FAPI_BASE")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -159,9 +163,13 @@ async fn fetch_premium_marks(client: &reqwest::Client, base: &str) -> Result<Has
     Ok(out)
 }
 
-async fn fetch_exchange_universe(client: &reqwest::Client, base: &str) -> Result<(HashMap<String, String>, usize, usize)> {
+async fn fetch_exchange_universe(
+    client: &reqwest::Client,
+    base: &str,
+) -> Result<(HashMap<String, String>, HashMap<String, SymbolFilter>, usize, usize)> {
     let v = get_json_retry(client, &format!("{base}/fapi/v1/exchangeInfo")).await?;
     let mut eligible = HashMap::new();
+    let mut filters = HashMap::new();
     let mut total_perps = 0usize;
     let mut excluded_stocks = 0usize;
     if let Some(arr) = v.get("symbols").and_then(|x| x.as_array()) {
@@ -175,14 +183,16 @@ async fn fetch_exchange_universe(client: &reqwest::Client, base: &str) -> Result
             let cls = classify_binance_contract(s);
             if cls == "crypto" || cls == "commodity" {
                 if let Some(sym) = s.get("symbol").and_then(|x| x.as_str()) {
-                    eligible.insert(sym.to_uppercase(), cls.into());
+                    let up = sym.to_uppercase();
+                    eligible.insert(up.clone(), cls.into());
+                    filters.insert(up, parse_symbol_filter(s));
                 }
             } else if cls == "stock" {
                 excluded_stocks += 1;
             }
         }
     }
-    Ok((eligible, total_perps, excluded_stocks))
+    Ok((eligible, filters, total_perps, excluded_stocks))
 }
 
 async fn fetch_24h_qv(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
@@ -311,9 +321,10 @@ pub async fn step_once(
 
         if need_hourly_scan {
             let mut cache = MarketDataCache::load(&cache_path);
-            if now - cache.exchange_updated_ms > 6 * HOUR_MS || cache.eligible.is_empty() {
-                let (el, tot, ex_st) = fetch_exchange_universe(&client, &base).await?;
+            if now - cache.exchange_updated_ms > 6 * HOUR_MS || cache.eligible.is_empty() || cache.filters.is_empty() {
+                let (el, flts, tot, ex_st) = fetch_exchange_universe(&client, &base).await?;
                 cache.eligible = el;
+                cache.filters = flts;
                 cache.total_perps = tot;
                 cache.excluded_stocks = ex_st;
                 cache.exchange_updated_ms = now;
@@ -402,7 +413,21 @@ pub async fn step_once(
                 v
             };
 
-            if bars_to_run.is_empty() {
+            if state.config.mode == "live" {
+                live_exec::step_live_hourly(
+                    state,
+                    &client,
+                    &base,
+                    latest_closed_bar_ts,
+                    &bars_by_sym,
+                    &funding_by_sym,
+                    &cache.eligible,
+                    &cache.filters,
+                    &mark_prices,
+                    now,
+                )
+                .await?;
+            } else if bars_to_run.is_empty() {
                 // Already processed current closed hour; refresh BTC regime + live marks
                 if let Some(btc_b) = bars_by_sym.get("BTCUSDT") {
                     let fev = funding_by_sym.get("BTCUSDT").map(|v| v.as_slice()).unwrap_or(&[]);
@@ -464,13 +489,19 @@ pub async fn step_once(
             }
         } else {
             let cache = MarketDataCache::load(&cache_path);
-            state.process_intrabar_marks(&mark_prices, &cache.eligible, now);
+            if state.config.mode == "live" {
+                live_exec::step_live_intrabar(state, &client, &base, &cache.eligible, &cache.filters, &mark_prices, now).await?;
+            } else {
+                state.process_intrabar_marks(&mark_prices, &cache.eligible, now);
+            }
         }
 
         state.last_error = None;
         state.running = state.config.running;
+        state.mode = state.config.mode.clone();
+        state.refresh_credential_status();
         state.status_text = if state.config.running {
-            "运行中".into()
+            if state.config.mode == "live" { "实盘运行中".into() } else { "影子运行中".into() }
         } else {
             "已暂停（手动扫描完成）".into()
         };
@@ -480,8 +511,8 @@ pub async fn step_once(
 
     if let Err(e) = step_res {
         state.last_error = Some(format!("{e}"));
-        state.status_text = "行情连接异常".into();
-        state.log_event(now, "ERROR", "", "", format!("币安行情拉取失败：{e}"));
+        state.status_text = if state.config.mode == "live" { "实盘执行异常".into() } else { "行情连接异常".into() };
+        state.log_event(now, "ERROR", "", "", format!("扫描/执行异常：{e}"));
     }
 
     state.scan_duration_ms = started.elapsed().as_millis() as u64;

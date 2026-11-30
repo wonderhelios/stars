@@ -245,7 +245,7 @@ impl LimitOcoState {
         equity
     }
 
-    fn pending_runaway_px(&self, pend: &PendingOrder) -> (f64, f64) {
+    pub(super) fn pending_runaway_px(&self, pend: &PendingOrder) -> (f64, f64) {
         let frac = if pend.sleeve == "B" && self.config.b_pend_runaway_frac > 0.0 {
             self.config.b_pend_runaway_frac.clamp(0.10, 1.0)
         } else {
@@ -481,6 +481,9 @@ impl LimitOcoState {
                     unreal_r: 0.0,
                     progress_pct: 0.0,
                     reason: pend.reason.clone(),
+                    sl_order_id: None,
+                    tp_order_id: None,
+                    is_live: false,
                 };
 
                 if (pend.side == 1 && b.low <= pend.sl_px) || (pend.side == -1 && b.high >= pend.sl_px) {
@@ -725,9 +728,176 @@ impl LimitOcoState {
                 funding_bp: (sig.funding_rate * 10_000.0 * 100.0).round() / 100.0,
                 created_ts: ts_ms,
                 reason: sig.reason,
+                exchange_order_id: None,
+                client_order_id: None,
+                order_qty: 0.0,
             },
         );
         true
+    }
+
+    /// 供实盘模式复用的纯因果信号扫描器（与影子模式共享同一套 Top-80、BTC 罗盘与 Sleeve A/B 规则）。
+    pub(super) fn scan_closed_bar_signals(
+        &mut self,
+        bar_ts: i64,
+        bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+        funding_by_sym: &HashMap<String, Vec<(i64, f64)>>,
+        asset_class_by_sym: &HashMap<String, String>,
+        allow_new_signals: bool,
+    ) -> Vec<SignalOrder> {
+        let bar_close_ms = bar_ts + HOUR_MS;
+        let mut sliced: HashMap<String, (&[Bar1h], SeriesIndicators, usize)> = HashMap::new();
+        for (sym, bars) in bars_by_sym {
+            if let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) {
+                let s = &bars[..=idx];
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                let ind = compute_indicators(s, fev, self.config.split_jump_pct, self.config.split_block_hours);
+                sliced.insert(sym.clone(), (s, ind, idx));
+            }
+        }
+
+        let btc_ctx = if let Some((btc_bars, btc_ind, bi)) = sliced.get("BTCUSDT") {
+            let bp = btc_bars[*bi].close;
+            let e168 = btc_ind.ema168[*bi];
+            let e336 = btc_ind.ema336[*bi];
+            let bull_ok = bp > e168 && bp > e336;
+            let short_ok = bp < e168;
+            BtcRegime {
+                bar_ts,
+                price: bp,
+                ema168: e168,
+                ema336: e336,
+                bull_ok,
+                short_ok,
+                funding_rate: btc_ind.last_funding[*bi],
+                label: if bull_ok {
+                    "多头趋势 (A多允许)".into()
+                } else if short_ok {
+                    "空头趋势 (A空+B空活跃)".into()
+                } else {
+                    "震荡过渡 (仅B空/观望)".into()
+                },
+            }
+        } else {
+            self.btc_regime.clone()
+        };
+        self.btc_regime = btc_ctx.clone();
+
+        let mut scored: Vec<(f64, String)> = Vec::new();
+        for (sym, (_, ind, idx)) in &sliced {
+            if *idx >= 340 && !ind.split_block[*idx] {
+                let dqv7 = ind.avg_daily_qv7[*idx];
+                if dqv7 >= self.config.min_daily_vol_usd {
+                    scored.push((dqv7, sym.clone()));
+                }
+            }
+        }
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
+        let top_liquid: Vec<String> = scored.iter().take(self.config.top_n_liquid).map(|x| x.1.clone()).collect();
+
+        let mut preview = Vec::new();
+        for (dqv7, sym) in scored.iter().take(24) {
+            if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                let cl = s_bars[*idx].close;
+                let prev24 = s_bars[idx.saturating_sub(24)].close;
+                let ret24 = if prev24 > 0.0 { (cl / prev24 - 1.0) * 100.0 } else { 0.0 };
+                let is_comm = asset_class_by_sym.get(sym).map(|s| s == "commodity").unwrap_or(false)
+                    || COMMODITY_SYMBOLS.contains(&sym.as_str());
+                preview.push(UniversePreviewRow {
+                    symbol: sym.clone(),
+                    daily_qv7_m: (dqv7 / 1e6 * 10.0).round() / 10.0,
+                    price: cl,
+                    ret24h: (ret24 * 100.0).round() / 100.0,
+                    funding_bp: (ind.last_funding[*idx] * 10_000.0 * 100.0).round() / 100.0,
+                    is_commodity: is_comm,
+                });
+            }
+        }
+        self.universe.liquid_count = top_liquid.len();
+        self.universe.top80_preview = preview;
+        self.funnel.bars_scanned += top_liquid.len() as u64;
+
+        let mut out = Vec::new();
+        if !allow_new_signals {
+            return out;
+        }
+        if self.daily_breaker_active {
+            self.funnel.breaker_skipped += 1;
+            return out;
+        }
+        if self.positions.len() >= self.config.max_total_positions {
+            return out;
+        }
+
+        // Sleeve A
+        if self.config.enabled_a
+            && self.positions.values().filter(|p| p.sleeve == "A").count() < self.config.sleeve_a_max_pos
+        {
+            let mut cands = Vec::new();
+            for sym in &top_liquid {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                    continue;
+                }
+                if self.cooldowns.get(&format!("A:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                    continue;
+                }
+                if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                    let (sig, tag) = detect_sleeve_a(sym, s_bars, ind, *idx, &btc_ctx, &self.config);
+                    match tag {
+                        "a_vol_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_vol_blocked += 1; }
+                        "a_btc_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_btc_blocked += 1; }
+                        "a_fund_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_fund_blocked += 1; }
+                        "a_sl_rejected" => { self.funnel.a_raw_cross += 1; self.funnel.a_sl_rejected += 1; }
+                        "ok" => { self.funnel.a_raw_cross += 1; }
+                        _ => {}
+                    }
+                    if let Some(s) = sig {
+                        cands.push(s);
+                    }
+                }
+            }
+            cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
+            let existing_a_pend = self.pending.values().filter(|p| p.sleeve == "A").count();
+            let slots_a = (self.config.sleeve_a_max_pos * 2).saturating_sub(existing_a_pend);
+            out.extend(cands.into_iter().take(slots_a));
+        }
+
+        // Sleeve B
+        if self.config.enabled_b
+            && self.positions.values().filter(|p| p.sleeve == "B").count() < self.config.sleeve_b_max_pos
+        {
+            let mut cands = Vec::new();
+            for sym in &top_liquid {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                    continue;
+                }
+                if out.iter().any(|x| x.symbol == *sym) {
+                    continue;
+                }
+                if self.cooldowns.get(&format!("B:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                    continue;
+                }
+                if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                    let (sig, tag) = detect_sleeve_b(sym, s_bars, ind, *idx, &self.config);
+                    match tag {
+                        "b_rsi_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_rsi_blocked += 1; }
+                        "b_fund_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_fund_blocked += 1; }
+                        "b_sl_rejected" => { self.funnel.b_raw_rip += 1; self.funnel.b_sl_rejected += 1; }
+                        "ok" => { self.funnel.b_raw_rip += 1; }
+                        _ => {}
+                    }
+                    if let Some(s) = sig {
+                        cands.push(s);
+                    }
+                }
+            }
+            cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
+            let existing_b_pend = self.pending.values().filter(|p| p.sleeve == "B").count();
+            let slots_b = (self.config.sleeve_b_max_pos * 2).saturating_sub(existing_b_pend);
+            out.extend(cands.into_iter().take(slots_b));
+        }
+
+        out
     }
 
     /// 60 秒实时盘中盯市推进：已挂在盘口的 GTX 限价单一旦被实时市价穿越即刻成交转持仓；
@@ -859,6 +1029,9 @@ impl LimitOcoState {
                     unreal_r: 0.0,
                     progress_pct: 0.0,
                     reason: pend.reason.clone(),
+                    sl_order_id: None,
+                    tp_order_id: None,
+                    is_live: false,
                 };
 
                 if (pend.side == 1 && px <= pend.sl_px) || (pend.side == -1 && px >= pend.sl_px) {

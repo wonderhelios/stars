@@ -81,12 +81,16 @@ pub fn utc_day_str(ts_ms: i64) -> String {
 }
 
 
+pub mod binance;
 mod engine;
 mod feed;
+mod live_exec;
 mod signals;
 mod types;
 
+pub use binance::BinanceCredentials;
 pub use feed::step_once;
+pub use live_exec::{flatten_all, preflight_live};
 pub use signals::{classify_binance_contract, compute_indicators};
 #[cfg(test)]
 use signals::{detect_sleeve_a, detect_sleeve_b};

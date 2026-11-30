@@ -1,15 +1,17 @@
-//! HTTP handlers for the pure-Rust Binance A+B Limit-OCO V2 shadow engine.
+//! HTTP handlers for Binance USD-M Limit-OCO V2.1 (Shadow + Live dual mode).
 
 use super::AppState;
-use axum::{extract::State, http::StatusCode, response::{IntoResponse, Response}, Json};
+use axum::{
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde_json::json;
 
-// ---------------------------------------------------------------------------
-// 币安 A+B 纯限价 OCO 影子接口（纯 Rust 引擎）
-// ---------------------------------------------------------------------------
-
 pub(super) async fn limitoco_status(State(state): State<AppState>) -> Response {
-    let snap = state.limitoco.lock().await.clone();
+    let mut snap = state.limitoco.lock().await.clone();
+    snap.refresh_credential_status();
     Json(snap).into_response()
 }
 
@@ -61,41 +63,25 @@ pub(super) async fn limitoco_config_save(
     }
     if let Some(v) = body.capital {
         if !v.is_finite() || v < 100.0 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "初始本金须 >= 100 USDT"})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "初始本金须 >= 100 USDT"}))).into_response();
         }
         cfg.capital = v;
     }
     if let Some(v) = body.risk_per_trade {
         if !v.is_finite() || v <= 0.0 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "单笔风险比例无效"})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "单笔风险比例无效"}))).into_response();
         }
         cfg.risk_per_trade = v;
     }
     if let Some(v) = body.max_pos_lev {
         if !v.is_finite() || v <= 0.0 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "单仓杠杆上限无效"})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "单仓杠杆上限无效"}))).into_response();
         }
         cfg.max_pos_lev = v;
     }
     if let Some(v) = body.max_total_gross_lev {
         if !v.is_finite() || v <= 0.0 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "组合总杠杆上限无效"})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "组合总杠杆上限无效"}))).into_response();
         }
         cfg.max_total_gross_lev = v;
     }
@@ -118,8 +104,13 @@ pub(super) async fn limitoco_config_save(
 
     cfg.sanitize();
     let now = crate::limitoco::now_ms();
-    // 尚未开单且未跑过历史时，改本金直接同步账本初始权益，体验更自然
-    let untouched = guard.trades.is_empty() && guard.positions.is_empty() && guard.pending.is_empty() && guard.last_bar_ms == 0;
+    let active_path = state.active_path(&cfg.mode);
+
+    let untouched = cfg.mode == "shadow"
+        && guard.trades.is_empty()
+        && guard.positions.is_empty()
+        && guard.pending.is_empty()
+        && guard.last_bar_ms == 0;
     if untouched && (guard.capital - cfg.capital).abs() > 1e-6 {
         *guard = crate::limitoco::LimitOcoState::new_with_config(cfg.clone(), now);
     } else {
@@ -130,124 +121,258 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新策略参数 · 档位 {} ({:.1}%R) · 单仓上限 {:.1}x / 总杠杆 {:.1}x · 复利{} · SL<={:.0}%",
+                "更新参数 · {} 档 ({:.1}%R) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R · B跑飞 {:.0}%",
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,
-                if cfg.compounding { "开" } else { "关" },
-                cfg.max_sl_pct * 100.0
+                cfg.daily_loss_limit_r,
+                cfg.b_pend_runaway_frac * 100.0
             ),
         );
     }
-    if let Err(e) = guard.save(&state.limitoco_path) {
+    if let Err(e) = guard.save(&active_path) {
         *guard = previous;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": format!("保存 Limit-OCO 配置失败: {e}")})),
+            Json(json!({"ok": false, "error": format!("保存配置失败: {e}")})),
         )
             .into_response();
     }
-    Json(json!({
-        "ok": true,
-        "config": guard.config,
-        "state": &*guard,
-    }))
-    .into_response()
+    Json(json!({ "ok": true, "config": guard.config, "state": &*guard })).into_response()
+}
+
+pub(super) async fn limitoco_preflight(State(state): State<AppState>) -> Response {
+    let proxy = state.limitoco.lock().await.config.proxy_url.clone();
+    let rep = crate::limitoco::preflight_live(&proxy).await;
+    Json(rep).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct SwitchModeBody {
+    mode: String,
+}
+
+pub(super) async fn limitoco_switch_mode(
+    State(state): State<AppState>,
+    Json(body): Json<SwitchModeBody>,
+) -> Response {
+    let target = if body.mode.trim().eq_ignore_ascii_case("live") {
+        "live"
+    } else if body.mode.trim().eq_ignore_ascii_case("shadow") {
+        "shadow"
+    } else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "mode 必须为 shadow 或 live"}))).into_response();
+    };
+
+    let _gate = match state.limitoco_gate.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return (StatusCode::CONFLICT, Json(json!({"ok": false, "error": "引擎正在扫描，请稍后切换"}))).into_response();
+        }
+    };
+
+    let cur_proxy = state.limitoco.lock().await.config.proxy_url.clone();
+    let mut preflight_bal = 0.0;
+    if target == "live" {
+        let rep = crate::limitoco::preflight_live(&cur_proxy).await;
+        if !rep.ok {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": rep.message, "preflight": rep})),
+            )
+                .into_response();
+        }
+        preflight_bal = rep.total_margin_balance;
+    }
+
+    let now = crate::limitoco::now_ms();
+    let mut guard = state.limitoco.lock().await;
+    if guard.config.mode == target {
+        guard.refresh_credential_status();
+        return Json(json!({"ok": true, "state": &*guard})).into_response();
+    }
+
+    // Save current mode's ledger cleanly (paused) before switching
+    let prev_path = state.active_path(&guard.config.mode);
+    guard.config.running = false;
+    guard.running = false;
+    guard.status_text = "已暂停".into();
+    let _ = guard.save(&prev_path);
+
+    // Load target mode's isolated ledger
+    let next_path = state.active_path(target);
+    let mut next_state = if next_path.exists() {
+        crate::limitoco::LimitOcoState::load(&next_path)
+    } else {
+        let mut cfg = crate::limitoco::LimitOcoConfig::default();
+        cfg.mode = target.into();
+        cfg.proxy_url = cur_proxy;
+        if target == "live" && preflight_bal > 0.0 {
+            cfg.capital = preflight_bal;
+        }
+        crate::limitoco::LimitOcoState::new_with_config(cfg, now)
+    };
+    next_state.config.mode = target.into();
+    next_state.config.running = false;
+    next_state.sync_config(next_state.config.clone(), now);
+    next_state.log_event(
+        now,
+        "MODE",
+        "",
+        "",
+        format!(
+            "切换至{}模式（已默认暂停，确认参数后点击启动）",
+            if target == "live" { "币安实盘 (LIVE)" } else { "影子模拟 (SHADOW)" }
+        ),
+    );
+    if let Err(e) = next_state.save(&next_path) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": format!("保存状态失败: {e}")}))).into_response();
+    }
+    *guard = next_state;
+    Json(json!({"ok": true, "state": &*guard})).into_response()
 }
 
 pub(super) async fn limitoco_start(State(state): State<AppState>) -> Response {
     let _gate = match state.limitoco_gate.try_lock() {
         Ok(g) => g,
         Err(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "影子引擎正在扫描行情，请稍后再试"})),
-            )
-                .into_response()
+            return (StatusCode::CONFLICT, Json(json!({"ok": false, "error": "引擎正在扫描，请稍候"}))).into_response();
         }
     };
-    let mut snapshot = {
-        let mut g = state.limitoco.lock().await;
+    let (mut snapshot, active_path) = {
+        let mut guard = state.limitoco.lock().await;
+        if guard.config.mode == "live" && crate::limitoco::BinanceCredentials::from_env().is_none() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "未配置 BINANCE_API_KEY / BINANCE_API_SECRET，无法启动实盘"})),
+            )
+                .into_response();
+        }
         let now = crate::limitoco::now_ms();
-        g.config.running = true;
-        g.running = true;
-        g.status_text = "启动并首次扫描中…".into();
-        g.log_event(now, "START", "", "", "启动币安 A+B Limit-OCO 影子引擎".into());
-        let _ = g.save(&state.limitoco_path);
-        g.clone()
+        let mut cfg = guard.config.clone();
+        cfg.running = true;
+        guard.sync_config(cfg, now);
+        let is_live = guard.config.mode == "live";
+        guard.log_event(
+            now,
+            "START",
+            "",
+            "",
+            if is_live {
+                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.1)".into()
+            } else {
+                "启动 Limit-OCO V2.1 影子引擎".into()
+            },
+        );
+        let p = state.active_path(&guard.config.mode);
+        let _ = guard.save(&p);
+        (guard.clone(), p)
     };
-    crate::limitoco::step_once(&mut snapshot, &state.limitoco_path, true).await;
-    let mut g = state.limitoco.lock().await;
-    let latest_cfg = g.config.clone();
-    *g = snapshot;
-    g.sync_config(latest_cfg, crate::limitoco::now_ms());
-    let _ = g.save(&state.limitoco_path);
-    Json(json!({"ok": true, "state": &*g})).into_response()
+    crate::limitoco::step_once(&mut snapshot, &active_path, true).await;
+    let mut guard = state.limitoco.lock().await;
+    *guard = snapshot;
+    let _ = guard.save(&active_path);
+    Json(json!({ "ok": true, "state": &*guard })).into_response()
 }
 
 pub(super) async fn limitoco_stop(State(state): State<AppState>) -> Response {
-    let mut g = state.limitoco.lock().await;
+    let mut guard = state.limitoco.lock().await;
     let now = crate::limitoco::now_ms();
-    g.config.running = false;
-    g.running = false;
-    g.status_text = "已暂停".into();
-    g.log_event(now, "STOP", "", "", "暂停币安 A+B Limit-OCO 影子引擎".into());
-    if let Err(e) = g.save(&state.limitoco_path) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": format!("保存状态失败: {e}")})),
-        )
-            .into_response();
+    let mut cfg = guard.config.clone();
+    cfg.running = false;
+    guard.sync_config(cfg, now);
+    guard.log_event(now, "STOP", "", "", "已暂停引擎（现有持仓与挂单保持不动）".into());
+    let p = state.active_path(&guard.config.mode);
+    if let Err(e) = guard.save(&p) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": format!("保存状态失败: {e}")}))).into_response();
     }
-    Json(json!({"ok": true, "state": &*g})).into_response()
+    Json(json!({ "ok": true, "state": &*guard })).into_response()
 }
 
 pub(super) async fn limitoco_step(State(state): State<AppState>) -> Response {
     let _gate = match state.limitoco_gate.try_lock() {
         Ok(g) => g,
         Err(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "影子引擎正在扫描中，请稍候"})),
-            )
-                .into_response()
+            return (StatusCode::CONFLICT, Json(json!({"ok": false, "error": "引擎正在扫描，请稍候"}))).into_response();
         }
     };
-    let mut snapshot = state.limitoco.lock().await.clone();
-    crate::limitoco::step_once(&mut snapshot, &state.limitoco_path, true).await;
-    let mut g = state.limitoco.lock().await;
-    if g.started_at == snapshot.started_at {
-        let latest_cfg = g.config.clone();
-        *g = snapshot;
-        g.sync_config(latest_cfg, crate::limitoco::now_ms());
-        let _ = g.save(&state.limitoco_path);
+    let (mut snapshot, active_path) = {
+        let guard = state.limitoco.lock().await;
+        (guard.clone(), state.active_path(&guard.config.mode))
+    };
+    crate::limitoco::step_once(&mut snapshot, &active_path, true).await;
+    let mut guard = state.limitoco.lock().await;
+    if guard.started_at == snapshot.started_at && guard.config.mode == snapshot.config.mode {
+        *guard = snapshot;
+        let _ = guard.save(&active_path);
     }
-    Json(json!({"ok": true, "state": &*g})).into_response()
+    Json(json!({ "ok": true, "state": &*guard })).into_response()
 }
 
-pub(super) async fn limitoco_reset(State(state): State<AppState>) -> Response {
+#[derive(serde::Deserialize, Default)]
+pub(super) struct LimitOcoResetBody {
+    capital: Option<f64>,
+}
+
+pub(super) async fn limitoco_reset(
+    State(state): State<AppState>,
+    body: Option<Json<LimitOcoResetBody>>,
+) -> Response {
     let _gate = match state.limitoco_gate.try_lock() {
         Ok(g) => g,
         Err(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "影子引擎正在扫描中，请稍后再重置"})),
-            )
-                .into_response()
+            return (StatusCode::CONFLICT, Json(json!({"ok": false, "error": "引擎正在扫描，请稍候"}))).into_response();
         }
     };
-    let mut g = state.limitoco.lock().await;
-    let cfg = g.config.clone();
-    let now = crate::limitoco::now_ms();
-    *g = crate::limitoco::LimitOcoState::new_with_config(cfg, now);
-    if let Err(e) = g.save(&state.limitoco_path) {
+    let mut guard = state.limitoco.lock().await;
+    if guard.config.mode == "live" && (!guard.positions.is_empty() || !guard.pending.is_empty()) {
         return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": format!("重置保存失败: {e}")})),
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "实盘存在活跃持仓或挂单，请先执行「一键平仓」后再重置记账"})),
         )
             .into_response();
     }
-    Json(json!({"ok": true, "state": &*g})).into_response()
+    let mut cfg = guard.config.clone();
+    if let Some(Json(b)) = body {
+        if let Some(c) = b.capital {
+            if c.is_finite() && c >= 100.0 {
+                cfg.capital = c;
+            }
+        }
+    }
+    cfg.running = false;
+    let now = crate::limitoco::now_ms();
+    let fresh = crate::limitoco::LimitOcoState::new_with_config(cfg.clone(), now);
+    let p = state.active_path(&cfg.mode);
+    if let Err(e) = fresh.save(&p) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": format!("重置保存失败: {e}")}))).into_response();
+    }
+    *guard = fresh;
+    Json(json!({ "ok": true, "state": &*guard })).into_response()
 }
 
+pub(super) async fn limitoco_flatten(State(state): State<AppState>) -> Response {
+    let _gate = match state.limitoco_gate.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return (StatusCode::CONFLICT, Json(json!({"ok": false, "error": "引擎正在扫描，请稍候"}))).into_response();
+        }
+    };
+    let (mut snapshot, active_path) = {
+        let guard = state.limitoco.lock().await;
+        (guard.clone(), state.active_path(&guard.config.mode))
+    };
+    match crate::limitoco::flatten_all(&mut snapshot, &active_path).await {
+        Ok(msg) => {
+            let mut guard = state.limitoco.lock().await;
+            *guard = snapshot;
+            Json(json!({ "ok": true, "message": msg, "state": &*guard })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("平仓失败: {e}") })),
+        )
+            .into_response(),
+    }
+}

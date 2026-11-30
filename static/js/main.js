@@ -1,85 +1,83 @@
-import { initAuthModal, openAuthModal, setAuthSuccessHandler } from "./core/api.js";
-import { Router } from "./core/router.js";
-import { createOverviewView } from "./views/overview.js";
-import { createLiveView } from "./views/live.js";
+import { setToken, showToast } from "./core/api.js";
 import { createLimitOcoView } from "./views/limitoco.js";
-import { createArchiveView } from "./views/archive.js";
 
-const routes = {
-  overview: createOverviewView(),
-  live: createLiveView(),
-  limitoco: createLimitOcoView(),
-  "archive/hlcarry": createArchiveView("hlcarry", "基差影子"),
-  "archive/intraday": createArchiveView("intraday", "日内影子"),
-  "archive/tradfi": createArchiveView("tradfi", "美股商品"),
-  "archive/fastswing": createArchiveView("fastswing", "快速波段"),
-};
+const viewEl = document.getElementById("app-view");
+const app = createLimitOcoView();
 
-const sidebar = document.getElementById("sidebar");
-const backdrop = document.getElementById("sidebar-backdrop");
-const setDrawerOpen = (open) => {
-  if (sidebar) sidebar.classList.toggle("open", open);
-  if (backdrop) backdrop.hidden = !open;
-};
-
-const router = new Router(routes, (entry) => {
-  const titleEl = document.getElementById("crumb-title");
-  const metaEl = document.getElementById("crumb-meta");
-  if (titleEl) titleEl.textContent = entry.title;
-  if (metaEl) metaEl.textContent = entry.subtitle || "";
-  setDrawerOpen(false);
-});
-
-window.__starsNavigate = (key) => router.navigate(key, true);
-
-// Sidebar + mobile bottom nav route buttons
-document.querySelectorAll("[data-route]").forEach((btn) => {
-  btn.addEventListener("click", () => router.navigate(btn.dataset.route, true));
-});
-
-// Collapsible archive group
-const archToggle = document.getElementById("nav-archive-toggle");
-const archList = document.getElementById("nav-archive-list");
-if (archToggle && archList) {
-  archToggle.addEventListener("click", () => {
-    const open = archToggle.getAttribute("aria-expanded") === "true";
-    archToggle.setAttribute("aria-expanded", String(!open));
-    archList.hidden = open;
+function syncTabButtons(activeTab) {
+  document.querySelectorAll("#pm-top-tabs [data-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === activeTab);
+  });
+  document.querySelectorAll("#pm-mobile-nav [data-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === activeTab);
   });
 }
 
-// Mobile drawer toggles
-document.getElementById("btn-mobile-menu")?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  setDrawerOpen(!sidebar?.classList.contains("open"));
-});
-document.getElementById("btn-mobile-more")?.addEventListener("click", () => {
-  if (archToggle && archList) {
-    archToggle.setAttribute("aria-expanded", "true");
-    archList.hidden = false;
+function setTab(tab) {
+  app.setTab(tab);
+  syncTabButtons(tab);
+  if (location.hash !== `#${tab}`) {
+    history.replaceState(null, "", `#${tab}`);
   }
-  setDrawerOpen(true);
-});
-backdrop?.addEventListener("click", () => setDrawerOpen(false));
-
-// Global refresh + auth modal
-const refreshBtn = document.getElementById("btn-global-refresh");
-if (refreshBtn) {
-  refreshBtn.addEventListener("click", async () => {
-    refreshBtn.disabled = true;
-    try {
-      await router.refreshCurrent();
-    } finally {
-      refreshBtn.disabled = false;
-    }
-  });
 }
 
-document.getElementById("btn-auth-open")?.addEventListener("click", () => {
-  setDrawerOpen(false);
-  openAuthModal("");
+document.querySelectorAll("#pm-top-tabs [data-tab], #pm-mobile-nav [data-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => setTab(btn.dataset.tab));
 });
 
-initAuthModal();
-setAuthSuccessHandler(() => router.refreshCurrent());
-router.start();
+document.getElementById("btn-refresh")?.addEventListener("click", async () => {
+  try {
+    await app.refresh();
+    showToast("已刷新", "info", 1400);
+  } catch (e) {
+    showToast(`刷新失败：${e.message}`, "neg");
+  }
+});
+
+document.getElementById("btn-toggle-run")?.addEventListener("click", () => {
+  app.toggleRun();
+});
+
+// Bearer token modal
+const authModal = document.getElementById("auth-modal");
+const authInput = document.getElementById("auth-token-input");
+const authSubmit = document.getElementById("auth-token-submit");
+
+function openAuth() {
+  if (!authModal) return;
+  authModal.hidden = false;
+  setTimeout(() => authInput?.focus(), 40);
+}
+
+window.addEventListener("stars:unauthorized", openAuth);
+
+async function submitAuth() {
+  const val = (authInput?.value || "").trim();
+  if (!val) return;
+  setToken(val);
+  if (authModal) authModal.hidden = true;
+  if (authInput) authInput.value = "";
+  try {
+    await app.refresh();
+    showToast("鉴权通过", "pos");
+  } catch {
+    openAuth();
+  }
+}
+
+authSubmit?.addEventListener("click", submitAuth);
+authInput?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submitAuth();
+});
+
+// Initialize
+const initTab = ["board", "activity", "settings"].includes(location.hash.replace(/^#/, ""))
+  ? location.hash.replace(/^#/, "")
+  : "board";
+syncTabButtons(initTab);
+app.mount(viewEl, initTab);
+
+// Auto-poll every 20s when tab visible
+setInterval(() => {
+  if (!document.hidden) app.poll().catch(() => {});
+}, 20_000);

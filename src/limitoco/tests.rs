@@ -188,6 +188,9 @@ mod tests {
                 funding_bp: 0.0,
                 created_ts: btc_bars[350].open_time_ms,
                 reason: "test".into(),
+                exchange_order_id: None,
+                client_order_id: None,
+                order_qty: 0.0,
             },
         );
 
@@ -257,6 +260,9 @@ mod tests {
             unreal_r: 0.0,
             progress_pct: 0.0,
             reason: "test".into(),
+            sl_order_id: None,
+            tp_order_id: None,
+            is_live: false,
         };
         for k in 1..=5 {
             st.record_closed_trade(b352_ts + k * HOUR_MS, &dummy, 105.0, 2.1, -100.0, "SL");
@@ -449,5 +455,34 @@ mod tests {
         assert_eq!(loaded.version, ENGINE_VERSION);
         assert!((loaded.config.daily_loss_limit_r - 6.0).abs() < 1e-9);
         assert!((loaded.config.b_pend_runaway_frac - 0.60).abs() < 1e-9);
+    }
+
+    #[test]
+    fn binance_precision_rounding_and_hmac_signing_are_exact() {
+        use super::binance::{parse_symbol_filter, round_price, round_qty_floor, RoundMode};
+        let sym_json = json!({
+            "symbol": "ETHUSDT",
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                {"filterType": "MIN_NOTIONAL", "notional": "20"}
+            ]
+        });
+        let flt = parse_symbol_filter(&sym_json);
+        assert_eq!(flt.price_decimals, 2);
+        assert_eq!(flt.qty_decimals, 3);
+        assert!((flt.min_notional - 20.0).abs() < 1e-9);
+
+        let (p_up, s_up) = round_price(1729.451, &flt, RoundMode::Ceil);
+        assert!((p_up - 1729.46).abs() < 1e-9);
+        assert_eq!(s_up, "1729.46");
+
+        let (p_dn, s_dn) = round_price(1729.459, &flt, RoundMode::Floor);
+        assert!((p_dn - 1729.45).abs() < 1e-9);
+        assert_eq!(s_dn, "1729.45");
+
+        let (q, qs) = round_qty_floor(0.2689, &flt);
+        assert!((q - 0.268).abs() < 1e-9);
+        assert_eq!(qs, "0.268");
     }
 }

@@ -1,305 +1,314 @@
 import { apiGet, apiPost, showToast } from "../core/api.js";
-import { esc, filterRange, fmtBj, fmtNum, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, signCls } from "../core/fmt.js";
+import {
+  esc,
+  filterRange,
+  fmtBj,
+  fmtNum,
+  fmtPct,
+  fmtPx,
+  fmtSignedUsd,
+  fmtUsd,
+  signCls,
+} from "../core/fmt.js";
 import { renderLineChart } from "../core/chart.js";
 import { bindPager, paginate, renderPagerHtml } from "../core/pager.js";
 
 export function createLimitOcoView() {
   let root = null;
   let data = null;
-  let subtab = "monitor"; // monitor | settings
+  let tab = "board"; // board | activity | settings
   let range = "all";
   let tradeFilter = "all";
   let pgTrades = 1;
   let pgEvents = 1;
-  let cdTimer = null;
   let busy = false;
+  let preflightMsg = "";
+  let preflightOk = null;
+  let cdTimer = null;
+
+  function syncNavbar() {
+    if (!data) return;
+    const isLive = data.mode === "live";
+    const badge = document.getElementById("nav-mode-badge");
+    if (badge) {
+      badge.className = `pm-mode-badge ${isLive ? "live" : "shadow"}`;
+      badge.innerHTML = `<span class="dot"></span>${isLive ? "实盘 LIVE" : "影子模拟"}`;
+    }
+    const runBtn = document.getElementById("btn-toggle-run");
+    if (runBtn) {
+      runBtn.textContent = data.running ? "暂停" : (isLive ? "启动实盘" : "启动");
+      runBtn.className = data.running ? "pm-btn ghost sm" : (isLive ? "pm-btn pos sm" : "pm-btn primary sm");
+    }
+    updateCountdown();
+  }
+
+  function updateCountdown() {
+    const el = document.getElementById("nav-countdown");
+    if (!el || !data?.next_bar_ms) return;
+    const rem = Math.max(0, data.next_bar_ms - Date.now());
+    const mins = Math.floor(rem / 60000);
+    const secs = Math.floor((rem % 60000) / 1000);
+    el.textContent = `下根 1h ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
 
   async function load() {
     data = await apiGet("/api/limitoco");
     const foot = document.getElementById("foot-updated");
-    if (foot) foot.textContent = fmtBj(Date.now());
-    const dot = document.getElementById("dot-limitoco");
-    if (dot) dot.className = `nav-dot ${data.last_error ? "err" : data.running ? "live" : "warn"}`;
+    if (foot) foot.textContent = `更新 ${fmtBj(Date.now())}`;
+    syncNavbar();
     render();
   }
 
-  function updateCountdown() {
-    const el = document.getElementById("lo-countdown");
-    if (!el) return;
-    const rem = Math.max(0, Math.floor((Math.ceil(Date.now() / 3_600_000) * 3_600_000 - Date.now()) / 1000));
-    const mm = String(Math.floor(rem / 60)).padStart(2, "0");
-    const ss = String(rem % 60).padStart(2, "0");
-    el.textContent = `下根1h收盘 ${mm}:${ss}`;
+  async function runAction(url, payload, okMsg) {
+    if (busy) return;
+    busy = true;
+    try {
+      const res = await apiPost(url, payload);
+      if (res?.ok === false) {
+        showToast(res.error || "操作失败", "neg", 5000);
+      } else {
+        showToast(res?.message || okMsg, "pos");
+      }
+      await load();
+    } catch (e) {
+      showToast(e.message || "请求失败", "neg", 5000);
+    } finally {
+      busy = false;
+    }
   }
 
   function render() {
     if (!root || !data) return;
-    const d = data;
-    const stCls = d.last_error ? "neg" : d.running ? "pos" : "warn";
-
-    root.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div class="subtabs" id="lo-subtabs">
-          <button type="button" data-t="monitor" class="${subtab === "monitor" ? "active" : ""}">实时观测台</button>
-          <button type="button" data-t="settings" class="${subtab === "settings" ? "active" : ""}">策略设置与启停</button>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="pill ${stCls}"><span class="pill-dot"></span>${esc(d.status_text || (d.running ? "运行中" : "已暂停"))}</span>
-          <span class="pill mono" id="lo-countdown">下根1h收盘 --:--</span>
-          <button type="button" class="btn sm" id="lo-top-step">立即扫描</button>
-        </div>
-      </div>
-      ${d.last_error ? `<div class="banner neg">${esc(d.last_error)}</div>` : ""}
-      <div id="lo-body" style="display:flex;flex-direction:column;gap:12px"></div>
-    `;
-
-    updateCountdown();
-    root.querySelectorAll("#lo-subtabs button").forEach((b) => {
-      b.addEventListener("click", () => {
-        subtab = b.dataset.t;
-        render();
-      });
-    });
-    document.getElementById("lo-top-step")?.addEventListener("click", () => runAction("/api/limitoco/step", {}, "已完成一次行情扫描与盯市"));
-
-    const body = document.getElementById("lo-body");
-    if (subtab === "monitor") renderMonitor(body, d);
-    else renderSettings(body, d);
+    if (tab === "board") renderBoard();
+    else if (tab === "activity") renderActivity();
+    else renderSettings();
   }
 
-  function renderMonitor(body, d) {
+  function renderBoard() {
+    const d = data;
+    const isLive = d.mode === "live";
     const cfg = d.config || {};
     const btc = d.btc_regime || {};
+    const slvA = d.sleeve_stats?.A || {};
+    const slvB = d.sleeve_stats?.B || {};
     const posList = Object.values(d.positions || {});
     const pendList = Object.values(d.pending || {});
-    const a = d.sleeve_stats?.A || { open: 0, max: 3, pending: 0, trades: 0, win_rate: 0, sum_r: 0, pf: 0 };
-    const b = d.sleeve_stats?.B || { open: 0, max: 2, pending: 0, trades: 0, win_rate: 0, sum_r: 0, pf: 0 };
-    const uni = d.universe || {};
-    const fn = d.funnel || {};
-    const dailyR = Number(d.daily_r_pnl) || 0;
-    const brkLim = Number(cfg.daily_loss_limit_r) || 3;
+    const btcPillCls = btc.bull_ok ? "pos" : btc.short_ok ? "neg" : "warn";
 
-    let trades = (d.trades || []).slice().reverse();
-    if (tradeFilter !== "all") trades = trades.filter((t) => t.sleeve === tradeFilter);
-    const tradesPage = paginate(trades, pgTrades, 8);
-    pgTrades = tradesPage.page;
-    const eventsPage = paginate((d.events || []).slice().reverse(), pgEvents, 8);
-    pgEvents = eventsPage.page;
+    root.innerHTML = `
+      ${d.last_error ? `<div class="pm-banner neg"><span>${esc(d.last_error)}</span><button type="button" class="pm-btn sm" id="bn-retry">重试扫描</button></div>` : ""}
+      ${d.daily_breaker_active ? `<div class="pm-banner warn"><span>今日已触发 UTC 日内熔断 (${fmtNum(d.daily_r_pnl, 2)}R ≤ -${cfg.daily_loss_limit_r ?? 6}R)，暂停开新仓至次日 UTC 00:00</span></div>` : ""}
 
-    body.innerHTML = `
-      <div class="grid-4">
-        <div class="kpi">
-          <div class="kpi-top"><span>影子净值 (${esc(cfg.risk_tier || "1.5x")})</span><small>${fmtNum((cfg.risk_per_trade || 0.012) * 100, 1)}%R</small></div>
-          <div class="kpi-val">${fmtUsd(d.equity)}</div>
-          <div class="kpi-sub"><span class="${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)} (${fmtPct(d.pnl_pct, 2, true)})</span><span>本金 ${fmtUsd(d.capital, 0)}</span></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-top"><span>胜率 &amp; 盈亏比</span><small>${(d.trades || []).length} 笔已平</small></div>
-          <div class="kpi-val">${fmtPct(d.win_rate, 1)}</div>
-          <div class="kpi-sub"><span>PF ${fmtNum(d.profit_factor, 2)}</span><span class="${signCls(d.total_r)}">累计 ${d.total_r >= 0 ? "+" : ""}${fmtNum(d.total_r, 2)}R</span></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-top"><span>仓位 &amp; 杠杆</span><small>${posList.length}/${cfg.max_total_positions || 5} 仓 · ${pendList.length} 挂单</small></div>
-          <div class="kpi-val">${fmtNum(d.gross_leverage, 2)}x</div>
-          <div class="kpi-sub"><span>名义 ${fmtUsd(d.gross_notional, 0)}</span><span>费 ${fmtUsd(d.total_fees, 2)} · 资 ${fmtSignedUsd(d.total_funding, 2)}</span></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-top"><span>回撤 &amp; BTC 罗盘</span><small>UTC ${esc(d.daily_utc_day || "—")}</small></div>
-          <div class="kpi-val">${btc.price ? fmtUsd(btc.price, 0) : "待扫描"}</div>
-          <div class="kpi-sub"><span class="${btc.bull_ok ? "pos" : btc.short_ok ? "neg" : "warn"}">${esc(btc.label || "等待扫描")}</span><span>今日 ${dailyR >= 0 ? "+" : ""}${fmtNum(dailyR, 2)}R / -${fmtNum(brkLim, 1)}R</span></div>
-        </div>
-      </div>
-
-      <div class="grid-main-side">
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title-group">
-              <span class="eyebrow">STRATEGY PNL</span>
-              <h2 class="card-title">限价 V2 盈亏与杠杆</h2>
-              <div class="chart-headline">
-                <span class="chart-big-num ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)}</span>
-                <span class="mono ${signCls(d.pnl_pct)}" style="font-size:12.5px">${fmtPct(d.pnl_pct, 2, true)}</span>
-              </div>
-            </div>
-            <div class="seg" id="lo-range">
-              <button type="button" data-r="24h" class="${range === "24h" ? "active" : ""}">24H</button>
-              <button type="button" data-r="7d" class="${range === "7d" ? "active" : ""}">7D</button>
-              <button type="button" data-r="30d" class="${range === "30d" ? "active" : ""}">30D</button>
-              <button type="button" data-r="all" class="${range === "all" ? "active" : ""}">ALL</button>
-            </div>
+      <section class="pm-hero">
+        <div class="pm-hero-main">
+          <div class="pm-hero-label">
+            <span class="pill ${isLive ? "pos" : "blue"}">${isLive ? "BINANCE LIVE" : "SHADOW"} · ${esc(d.margin_mode || "全仓 · 单向")}</span>
+            <span class="pill ${btcPillCls}">BTC ${esc(btc.label || "—")}</span>
+            <span class="pill">${esc(cfg.risk_tier || "1.0x")}</span>
           </div>
-          <div class="chart-box" id="lo-chart"></div>
-        </div>
-
-        <div class="card" style="display:flex;flex-direction:column;gap:10px">
-          <div class="card-head" style="margin-bottom:0">
-            <div class="card-title-group">
-              <span class="eyebrow">DUAL-SLEEVE TELEMETRY</span>
-              <h2 class="card-title">A / B 双引擎归因</h2>
-            </div>
-          </div>
-          <div class="sleeve-card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <span class="pill warn">SLEEVE A · 7d 趋势突破</span>
-              <span class="mono muted" style="font-size:11px">挂单 ${a.pending} 笔</span>
-            </div>
-            <div class="muted" style="font-size:11.5px">168h 放量突破 · BTC &gt; EMA336 做多护栏 · 止损 2.8ATR / 止盈 1.2R</div>
-            <div class="sleeve-metrics">
-              <div class="sleeve-metric"><span>持仓</span><strong>${a.open}/${a.max}</strong></div>
-              <div class="sleeve-metric"><span>净 R</span><strong class="${signCls(a.sum_r)}">${a.sum_r >= 0 ? "+" : ""}${fmtNum(a.sum_r, 2)}R</strong></div>
-              <div class="sleeve-metric"><span>胜率</span><strong>${fmtPct(a.win_rate, 1)}</strong></div>
-              <div class="sleeve-metric"><span>PF</span><strong>${fmtNum(a.pf, 2)}</strong></div>
-            </div>
-          </div>
-          <div class="sleeve-card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <span class="pill info">SLEEVE B · 3d 反弹急拉做空</span>
-              <span class="mono muted" style="font-size:11px">挂单 ${b.pending} 笔</span>
-            </div>
-            <div class="muted" style="font-size:11.5px">空头 (&lt; EMA336) 72h +6% 急拉 · 日RSI2≥90 · 止损 2.7ATR / 止盈 0.9R</div>
-            <div class="sleeve-metrics">
-              <div class="sleeve-metric"><span>持仓</span><strong>${b.open}/${b.max}</strong></div>
-              <div class="sleeve-metric"><span>净 R</span><strong class="${signCls(b.sum_r)}">${b.sum_r >= 0 ? "+" : ""}${fmtNum(b.sum_r, 2)}R</strong></div>
-              <div class="sleeve-metric"><span>胜率</span><strong>${fmtPct(b.win_rate, 1)}</strong></div>
-              <div class="sleeve-metric"><span>PF</span><strong>${fmtNum(b.pf, 2)}</strong></div>
-            </div>
+          <div class="pm-hero-val">${fmtUsd(d.equity)}</div>
+          <div class="pm-hero-delta">
+            <span class="pill ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)} (${fmtPct(d.pnl_pct, 2, true)})</span>
+            <span class="muted">已实现 ${fmtSignedUsd(d.realized_pnl)}</span>
+            ${isLive ? `<span class="muted">可用 ${fmtUsd(d.available_balance)}</span>` : ""}
           </div>
         </div>
-      </div>
 
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title-group">
-            <span class="eyebrow">ACTIVE POSITIONS · OCO RAILS</span>
-            <h2 class="card-title">当前持仓与止盈止损轨道（${posList.length} / ${cfg.max_total_positions || 5}）</h2>
+        <div class="pm-hero-cell">
+          <span class="pm-hero-label">胜率 / 盈亏比</span>
+          <div class="pm-hero-cell-val">${d.trades?.length ? fmtPct(d.win_rate, 1) : "—"}</div>
+          <div class="pm-hero-cell-sub">
+            <span>PF ${d.trades?.length ? fmtNum(d.profit_factor, 2) : "—"}</span>
+            <span>${(d.trades || []).length} 笔</span>
           </div>
+        </div>
+
+        <div class="pm-hero-cell">
+          <span class="pm-hero-label">累计 R / 最大回撤</span>
+          <div class="pm-hero-cell-val ${signCls(d.total_r)}">${d.total_r >= 0 ? "+" : ""}${fmtNum(d.total_r, 2)}R</div>
+          <div class="pm-hero-cell-sub">
+            <span>回撤 ${fmtPct(d.max_dd_pct, 2)}</span>
+            <span>今日 ${d.daily_r_pnl >= 0 ? "+" : ""}${fmtNum(d.daily_r_pnl, 2)}R</span>
+          </div>
+        </div>
+
+        <div class="pm-hero-cell">
+          <span class="pm-hero-label">杠杆 / 持仓槽位</span>
+          <div class="pm-hero-cell-val">${fmtNum(d.gross_leverage, 2)}x</div>
+          <div class="pm-hero-cell-sub">
+            <span>${posList.length}/${cfg.max_total_positions || 5} 仓</span>
+            <span>${pendList.length} 挂单</span>
+            <span>净 ${fmtSignedUsd(d.net_notional, 0)}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <div>
+            <h2 class="pm-card-title">${isLive ? "实盘策略盈亏" : "策略盈亏"}</h2>
+            <div class="chart-headline ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)} <span class="muted" style="font-size:13px;font-weight:500">${fmtPct(d.pnl_pct, 2, true)}</span></div>
+          </div>
+          <div class="seg" id="lo-range">
+            <button type="button" data-r="24h" class="${range === "24h" ? "active" : ""}">24H</button>
+            <button type="button" data-r="7d" class="${range === "7d" ? "active" : ""}">7D</button>
+            <button type="button" data-r="30d" class="${range === "30d" ? "active" : ""}">30D</button>
+            <button type="button" data-r="all" class="${range === "all" ? "active" : ""}">ALL</button>
+          </div>
+        </div>
+        <div class="chart-box" id="lo-chart"></div>
+      </section>
+
+      <section class="pm-grid-2">
+        <div class="sleeve-box">
+          <div class="oco-top">
+            <div>
+              <strong>策略 A · 7d 突破</strong>
+              <div class="pm-card-sub">2.8 ATR SL · 1.2R TP · 168h</div>
+            </div>
+            <span class="pill warn">${slvA.open || 0}/${slvA.max || 3} 仓 · ${slvA.pending || 0} 挂</span>
+          </div>
+          <div class="sleeve-stats">
+            <div><span>成交</span><strong>${slvA.trades || 0}</strong></div>
+            <div><span>胜率</span><strong>${slvA.trades ? fmtPct(slvA.win_rate, 1) : "—"}</strong></div>
+            <div><span>累计 R</span><strong class="${signCls(slvA.sum_r)}">${slvA.sum_r >= 0 ? "+" : ""}${fmtNum(slvA.sum_r || 0, 2)}R</strong></div>
+            <div><span>盈亏</span><strong class="${signCls(slvA.net_pnl)}">${fmtSignedUsd(slvA.net_pnl || 0, 0)}</strong></div>
+          </div>
+        </div>
+
+        <div class="sleeve-box">
+          <div class="oco-top">
+            <div>
+              <strong>策略 B · 3d 急拉做空</strong>
+              <div class="pm-card-sub">2.7 ATR SL · 0.9R TP · 跑飞 ${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}% 撤单</div>
+            </div>
+            <span class="pill blue">${slvB.open || 0}/${slvB.max || 2} 仓 · ${slvB.pending || 0} 挂</span>
+          </div>
+          <div class="sleeve-stats">
+            <div><span>成交</span><strong>${slvB.trades || 0}</strong></div>
+            <div><span>胜率</span><strong>${slvB.trades ? fmtPct(slvB.win_rate, 1) : "—"}</strong></div>
+            <div><span>累计 R</span><strong class="${signCls(slvB.sum_r)}">${slvB.sum_r >= 0 ? "+" : ""}${fmtNum(slvB.sum_r || 0, 2)}R</strong></div>
+            <div><span>盈亏</span><strong class="${signCls(slvB.net_pnl)}">${fmtSignedUsd(slvB.net_pnl || 0, 0)}</strong></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <div>
+            <h2 class="pm-card-title">当前持仓 (${posList.length})</h2>
+          </div>
+          <span class="mono muted" style="font-size:12px">浮盈 ${fmtSignedUsd(d.unrealized_pnl)}</span>
         </div>
         ${posList.length ? `
           <div class="oco-grid">
             ${posList.map((p) => {
               const prog = Math.max(-100, Math.min(100, Number(p.progress_pct) || 0));
-              const markerPct = 50 + prog * 0.5;
-              const fillLeft = prog >= 0 ? 50 : markerPct;
+              const marker = 50 + prog * 0.5;
+              const fillLeft = prog >= 0 ? 50 : marker;
               const fillW = Math.abs(prog) * 0.5;
-              const col = prog >= 0 ? "var(--pos)" : "var(--neg)";
+              const barCol = prog >= 0 ? "var(--pos)" : "var(--neg)";
               return `
                 <div class="oco-card">
-                  <div style="display:flex;justify-content:space-between;align-items:center">
-                    <div style="display:flex;align-items:center;gap:6px">
-                      <span class="pill ${p.sleeve === "A" ? "warn" : "info"}">${esc(p.sleeve)}</span>
-                      <b>${esc(p.symbol)}</b>
-                      <span class="pill ${p.side === 1 ? "pos" : "neg"}">${p.side === 1 ? "LONG" : "SHORT"}</span>
+                  <div class="oco-top">
+                    <div class="oco-sym">
+                      <span class="pill ${p.sleeve === "A" ? "warn" : "blue"}">${esc(p.sleeve)}</span>
+                      <span>${esc(p.symbol.replace("USDT", ""))}</span>
+                      <span class="pill ${p.side === 1 ? "pos" : "neg"}">${p.side === 1 ? "做多" : "做空"}</span>
                     </div>
-                    <div class="mono" style="text-align:right">
-                      <div class="${signCls(p.unreal_pnl)}" style="font-weight:700">${fmtSignedUsd(p.unreal_pnl)}</div>
-                      <div class="muted" style="font-size:10.5px">${p.unreal_r >= 0 ? "+" : ""}${fmtNum(p.unreal_r, 2)}R · ${p.hold_hours}h/${p.max_hold_hours}h</div>
+                    <div class="oco-pnl ${signCls(p.unreal_pnl)}">
+                      ${fmtSignedUsd(p.unreal_pnl)}
+                      <small>${p.unreal_r >= 0 ? "+" : ""}${fmtNum(p.unreal_r, 2)}R</small>
                     </div>
                   </div>
+
                   <div class="oco-rail">
-                    <div class="oco-center"></div>
-                    <div class="oco-fill" style="left:${fillLeft.toFixed(1)}%;width:${fillW.toFixed(1)}%;background:${col}"></div>
-                    <div class="oco-marker" style="left:${markerPct.toFixed(1)}%;background:${col}"></div>
+                    <div class="oco-rail-center"></div>
+                    <div class="oco-rail-fill" style="left:${fillLeft.toFixed(1)}%;width:${fillW.toFixed(1)}%;background:${barCol}"></div>
+                    <div class="oco-rail-dot" style="left:${marker.toFixed(1)}%;background:${barCol}"></div>
                   </div>
-                  <div class="oco-labels">
+
+                  <div class="oco-prices">
                     <span class="neg">SL ${fmtPx(p.sl_px)} (-${fmtNum(p.sl_pct, 1)}%)</span>
-                    <span>${fmtPx(p.entry_px)} → ${fmtPx(p.mark_px)}</span>
+                    <span>${fmtPx(p.entry_px)} → <b>${fmtPx(p.mark_px)}</b></span>
                     <span class="pos">TP ${fmtPx(p.tp_px)} (+${fmtNum(p.tp_pct, 1)}%)</span>
+                  </div>
+
+                  <div class="oco-meta">
+                    <span>名义 ${fmtUsd(p.notional, 0)} · 1R ${fmtUsd(p.risk_usd, 0)}</span>
+                    <span>${p.hold_hours}h / ${p.max_hold_hours}h${p.is_live ? (p.sl_order_id ? " · OCO已挂" : " · 补挂中") : ""}</span>
                   </div>
                 </div>
               `;
             }).join("")}
           </div>
-        ` : `<div class="empty">当前空仓等待中。每整点收盘扫描 Top-${cfg.top_n_liquid || 80} 并自动挂纯 Maker GTX 单。</div>`}
-      </div>
+        ` : `<div class="empty">当前空仓，等待整点收盘信号。</div>`}
+      </section>
 
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title-group">
-            <span class="eyebrow">RESTING MAKER QUEUE · GTX POST-ONLY</span>
-            <h2 class="card-title">待成交限价挂单（${pendList.length} 笔 · 12h 有效）</h2>
-          </div>
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <h2 class="pm-card-title">待成交 GTX 挂单 (${pendList.length})</h2>
+          <span class="mono muted" style="font-size:12px">12h 有效 · Post-Only</span>
         </div>
         ${pendList.length ? `
           <div class="table-wrap">
             <table class="tbl">
-              <thead><tr><th>策略 / 标的</th><th>方向</th><th class="num">GTX 挂单价</th><th class="num">现价</th><th class="num">距成交</th><th class="num">SL</th><th class="num">TP</th><th>有效期</th><th>依据</th></tr></thead>
+              <thead><tr><th>策略 / 标的</th><th>方向</th><th class="num">挂单价</th><th class="num">现价</th><th class="num">距成交</th><th class="num">SL</th><th class="num">TP</th><th>时效</th><th>依据</th></tr></thead>
               <tbody>
                 ${pendList.map((o) => `
                   <tr>
-                    <td><span class="pill ${o.sleeve === "A" ? "warn" : "info"}">${esc(o.sleeve)}</span> <b>${esc(o.symbol)}</b></td>
+                    <td><span class="pill ${o.sleeve === "A" ? "warn" : "blue"}">${esc(o.sleeve)}</span> <b>${esc(o.symbol)}</b></td>
                     <td><span class="pill ${o.side === 1 ? "pos" : "neg"}">${o.side === 1 ? "做多" : "做空"}</span></td>
                     <td class="num info">${fmtPx(o.limit_px)}</td>
                     <td class="num">${fmtPx(o.mark_px)}</td>
                     <td class="num warn">${fmtPct(o.dist_to_fill_pct, 2)}</td>
-                    <td class="num neg">${fmtPx(o.sl_px)} (-${fmtNum(o.sl_pct, 1)}%)</td>
-                    <td class="num pos">${fmtPx(o.tp_px)} (+${fmtNum(o.tp_pct, 1)}%)</td>
-                    <td class="mono muted">${o.age_hours}h / ${o.expire_hours}h</td>
+                    <td class="num neg">${fmtPx(o.sl_px)}</td>
+                    <td class="num pos">${fmtPx(o.tp_px)}</td>
+                    <td class="mono muted">${o.age_hours}h/${o.expire_hours}h</td>
                     <td class="muted">${esc(o.reason)}</td>
                   </tr>
                 `).join("")}
               </tbody>
             </table>
           </div>
-        ` : `<div class="empty">暂无待成交 GTX 挂单。</div>`}
-      </div>
+        ` : `<div class="empty">暂无待成交挂单。</div>`}
+      </section>
+    `;
 
-      <div class="grid-2">
-        <div class="card" style="display:flex;flex-direction:column;gap:10px">
-          <div class="card-head" style="margin-bottom:0">
-            <div class="card-title-group">
-              <span class="eyebrow">UNIVERSE &amp; SIGNAL FUNNEL</span>
-              <h2 class="card-title">Top-${uni.liquid_count || 80} 流动性池与信号漏斗</h2>
-            </div>
-            <span class="mono muted" style="font-size:11px">全市场 ${uni.total_perps || 0} · 剔除美股 ${uni.excluded_stocks || 0} · ${d.scan_duration_ms || 0}ms</span>
-          </div>
-          <div class="funnel-grid">
-            <div class="funnel-box"><span>扫描币×时</span><strong>${fn.bars_scanned || 0}</strong></div>
-            <div class="funnel-box"><span>A 突破/挂单</span><strong>${fn.a_raw_cross || 0}/${fn.a_placed || 0}</strong></div>
-            <div class="funnel-box"><span>B 急拉/挂单</span><strong>${fn.b_raw_rip || 0}/${fn.b_placed || 0}</strong></div>
-            <div class="funnel-box"><span>成交/过期</span><strong>${fn.filled || 0}/${(fn.expired || 0) + (fn.runaway || 0)}</strong></div>
-            <div class="funnel-box"><span>BTC 拦截</span><strong>${fn.a_btc_blocked || 0}</strong></div>
-            <div class="funnel-box"><span>费率过滤</span><strong>${(fn.a_fund_blocked || 0) + (fn.b_fund_blocked || 0)}</strong></div>
-            <div class="funnel-box"><span>SL&gt;14%</span><strong>${(fn.a_sl_rejected || 0) + (fn.b_sl_rejected || 0)}</strong></div>
-            <div class="funnel-box"><span>冷却中</span><strong>${Object.keys(d.cooldowns || {}).length}</strong></div>
-          </div>
-          <div class="chip-strip">
-            ${(uni.top80_preview || []).slice(0, 20).map((r) => `
-              <span class="chip ${r.is_commodity ? "comm" : ""}">
-                <b>${esc(r.symbol.replace("USDT", ""))}</b>
-                <span class="${signCls(r.ret24h)}">${fmtPct(r.ret24h, 1, true)}</span>
-              </span>
-            `).join("")}
-          </div>
-        </div>
+    root.querySelectorAll("#lo-range button").forEach((b) => {
+      b.addEventListener("click", () => {
+        range = b.dataset.r;
+        renderBoard();
+      });
+    });
+    document.getElementById("bn-retry")?.addEventListener("click", () => runAction("/api/limitoco/step", {}, "扫描完成"));
 
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title-group">
-              <span class="eyebrow">EVENTS</span>
-              <h2 class="card-title">运行日志</h2>
-            </div>
-          </div>
-          ${eventsPage.rows.length ? `
-            <div class="feed">
-              ${eventsPage.rows.map((e) => `
-                <div class="feed-item">
-                  <span class="feed-ts">${fmtBj(e.ts)}</span>
-                  <span><span class="pill ${e.kind === "TP" || e.kind === "FILL" ? "pos" : e.kind === "SL" ? "neg" : e.kind === "SIGNAL" ? "info" : ""}">${esc(e.kind)}</span></span>
-                  <span>${esc(e.msg)}</span>
-                </div>
-              `).join("")}
-            </div>
-            ${renderPagerHtml("lo-pg-ev", eventsPage.page, eventsPage.totalPages, eventsPage.total)}
-          ` : `<div class="empty">尚无运行事件。</div>`}
-        </div>
-      </div>
+    const startCap = Number(d.capital) || 10000;
+    const pts = (d.history || []).map(([ts, eq]) => ({ ts, val: Number(eq) - startCap }));
+    renderLineChart(document.getElementById("lo-chart"), filterRange(pts, range), {
+      zeroLine: 0,
+      formatY: (v) => fmtSignedUsd(v, 0),
+      formatTip: (v) => `盈亏 ${fmtSignedUsd(v)}`,
+    });
+  }
 
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title-group">
-            <span class="eyebrow">TRADES</span>
-            <h2 class="card-title">已平仓成交</h2>
-          </div>
+  function renderActivity() {
+    const d = data;
+    const fn = d.funnel || {};
+    const uni = d.universe || {};
+    const allTrades = (d.trades || []).slice().reverse();
+    const filteredTrades = tradeFilter === "all" ? allTrades : allTrades.filter((t) => t.sleeve === tradeFilter);
+    const tradesPage = paginate(filteredTrades, pgTrades, 8);
+    pgTrades = tradesPage.page;
+
+    const eventsAll = (d.events || []).slice().reverse();
+    const eventsPage = paginate(eventsAll, pgEvents, 8);
+    pgEvents = eventsPage.page;
+
+    root.innerHTML = `
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <h2 class="pm-card-title">已平仓成交 (${filteredTrades.length})</h2>
           <div class="seg" id="lo-trade-filter">
             <button type="button" data-f="all" class="${tradeFilter === "all" ? "active" : ""}">全部</button>
             <button type="button" data-f="A" class="${tradeFilter === "A" ? "active" : ""}">策略 A</button>
@@ -309,153 +318,191 @@ export function createLimitOcoView() {
         ${tradesPage.rows.length ? `
           <div class="table-wrap">
             <table class="tbl">
-              <thead><tr><th>平仓时间</th><th>策略 / 标的</th><th>方向</th><th class="num">入场 → 平仓</th><th class="num">SL / TP</th><th class="num">持仓</th><th class="num">净盈亏</th><th class="num">R 倍数</th><th>退出</th></tr></thead>
+              <thead><tr><th>平仓时间</th><th>策略</th><th>标的</th><th>方向</th><th>原因</th><th class="num">开仓 → 平仓</th><th class="num">持仓</th><th class="num">R 倍数</th><th class="num">净盈亏</th></tr></thead>
               <tbody>
                 ${tradesPage.rows.map((t) => `
                   <tr>
                     <td class="mono muted">${fmtBj(t.exit_ts)}</td>
-                    <td><span class="pill ${t.sleeve === "A" ? "warn" : "info"}">${esc(t.sleeve)}</span> <b>${esc(t.symbol)}</b></td>
+                    <td><span class="pill ${t.sleeve === "A" ? "warn" : "blue"}">${esc(t.sleeve)}</span></td>
+                    <td><b>${esc(t.symbol)}</b></td>
                     <td><span class="pill ${t.side === 1 ? "pos" : "neg"}">${t.side === 1 ? "多" : "空"}</span></td>
-                    <td class="num">${fmtPx(t.entry_px)} → ${fmtPx(t.exit_px)}</td>
-                    <td class="num muted">-${fmtNum(t.sl_pct, 1)}% / +${fmtNum(t.tp_pct, 1)}%</td>
-                    <td class="num">${t.hold_hours}h</td>
-                    <td class="num ${signCls(t.net_pnl)}"><b>${fmtSignedUsd(t.net_pnl)}</b></td>
-                    <td class="num ${signCls(t.r_mult)}">${t.r_mult >= 0 ? "+" : ""}${fmtNum(t.r_mult, 2)}R</td>
                     <td><span class="pill ${t.reason === "TP" ? "pos" : t.reason === "SL" ? "neg" : ""}">${esc(t.reason)}</span></td>
+                    <td class="num">${fmtPx(t.entry_px)} → ${fmtPx(t.exit_px)}</td>
+                    <td class="num muted">${t.hold_hours}h</td>
+                    <td class="num ${signCls(t.r_mult)}"><b>${t.r_mult >= 0 ? "+" : ""}${fmtNum(t.r_mult, 2)}R</b></td>
+                    <td class="num ${signCls(t.net_pnl)}"><b>${fmtSignedUsd(t.net_pnl)}</b></td>
                   </tr>
                 `).join("")}
               </tbody>
             </table>
           </div>
           ${renderPagerHtml("lo-pg-tr", tradesPage.page, tradesPage.totalPages, tradesPage.total)}
-        ` : `<div class="empty">暂无已平仓成交。</div>`}
-      </div>
+        ` : `<div class="empty">暂无已平仓记录。</div>`}
+      </section>
+
+      <section class="pm-grid-2">
+        <div class="pm-card">
+          <div class="pm-card-head">
+            <h2 class="pm-card-title">运行日志</h2>
+          </div>
+          ${eventsPage.rows.length ? `
+            <div class="feed">
+              ${eventsPage.rows.map((e) => `
+                <div class="feed-item">
+                  <span class="feed-ts">${fmtBj(e.ts)}</span>
+                  <span><span class="pill ${e.kind === "TP" || e.kind === "FILL" ? "pos" : e.kind === "SL" || e.kind === "ERROR" ? "neg" : e.kind === "SIGNAL" ? "blue" : ""}">${esc(e.kind)}</span></span>
+                  <span>${esc(e.msg)}</span>
+                </div>
+              `).join("")}
+            </div>
+            ${renderPagerHtml("lo-pg-ev", eventsPage.page, eventsPage.totalPages, eventsPage.total)}
+          ` : `<div class="empty">尚无日志。</div>`}
+        </div>
+
+        <div class="pm-card">
+          <div class="pm-card-head">
+            <h2 class="pm-card-title">Top-${uni.liquid_count || 80} 信号漏斗</h2>
+            <span class="mono muted" style="font-size:11.5px">全市场 ${uni.total_perps || 0} · ${d.scan_duration_ms || 0}ms</span>
+          </div>
+          <div class="funnel-grid">
+            <div class="funnel-box"><span>扫描币×时</span><strong>${fn.bars_scanned || 0}</strong></div>
+            <div class="funnel-box"><span>A 信号/挂单</span><strong>${fn.a_raw_cross || 0}/${fn.a_placed || 0}</strong></div>
+            <div class="funnel-box"><span>B 信号/挂单</span><strong>${fn.b_raw_rip || 0}/${fn.b_placed || 0}</strong></div>
+            <div class="funnel-box"><span>成交/撤单</span><strong>${fn.filled || 0}/${(fn.expired || 0) + (fn.runaway || 0)}</strong></div>
+            <div class="funnel-box"><span>BTC 拦截</span><strong>${fn.a_btc_blocked || 0}</strong></div>
+            <div class="funnel-box"><span>费率过滤</span><strong>${(fn.a_fund_blocked || 0) + (fn.b_fund_blocked || 0)}</strong></div>
+            <div class="funnel-box"><span>SL 超限</span><strong>${(fn.a_sl_rejected || 0) + (fn.b_sl_rejected || 0)}</strong></div>
+            <div class="funnel-box"><span>冷却中</span><strong>${Object.keys(d.cooldowns || {}).length}</strong></div>
+          </div>
+          <div class="chip-strip">
+            ${(uni.top80_preview || []).slice(0, 18).map((r) => `
+              <span class="chip ${r.is_commodity ? "comm" : ""}">
+                <b>${esc(r.symbol.replace("USDT", ""))}</b>
+                <span class="${signCls(r.ret24h)}">${fmtPct(r.ret24h, 1, true)}</span>
+              </span>
+            `).join("")}
+          </div>
+        </div>
+      </section>
     `;
 
-    bindPager(body, "lo-pg-ev", (p) => { pgEvents = p; renderMonitor(body, d); });
-    bindPager(body, "lo-pg-tr", (p) => { pgTrades = p; renderMonitor(body, d); });
-    body.querySelectorAll("#lo-range button").forEach((b) => {
-      b.addEventListener("click", () => {
-        range = b.dataset.r;
-        renderMonitor(body, d);
-      });
-    });
-    body.querySelectorAll("#lo-trade-filter button").forEach((b) => {
+    root.querySelectorAll("#lo-trade-filter button").forEach((b) => {
       b.addEventListener("click", () => {
         tradeFilter = b.dataset.f;
         pgTrades = 1;
-        renderMonitor(body, d);
+        renderActivity();
       });
     });
-
-    const cap = Number(d.capital) || 10000;
-    const pts = filterRange((d.history || []).map(([ts, eq, lev]) => ({ ts, val: eq - cap, val2: lev })), range);
-    renderLineChart(document.getElementById("lo-chart"), pts, {
-      zeroLine: 0,
-      secondary: true,
-      secondaryLabel: "总杠杆",
-      formatY: (v) => fmtSignedUsd(v, 0),
-      formatTip: (v) => `限价 V2 盈亏 ${fmtSignedUsd(v)}`,
-    });
+    bindPager(root, "lo-pg-tr", (p) => { pgTrades = p; renderActivity(); });
+    bindPager(root, "lo-pg-ev", (p) => { pgEvents = p; renderActivity(); });
   }
 
-  function renderSettings(body, d) {
+  function renderSettings() {
+    const d = data;
+    const isLive = d.mode === "live";
     const cfg = d.config || {};
     const presets = d.tier_presets || [];
-    const activeTier = cfg.risk_tier || "1.5x";
 
-    body.innerHTML = `
-      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div>
-          <span class="eyebrow">ENGINE CONTROL</span>
-          <h2 class="card-title">纯 Rust 影子引擎启停</h2>
-          <p class="card-sub">启动后后台每 60s 盯市、每整点扫描 Top-80 已收盘 1h K 线并模拟 GTX 挂单与 OCO 止盈止损。</p>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          ${d.running
-            ? `<button type="button" class="btn danger" id="lo-btn-stop">⏸ 暂停引擎</button>`
-            : `<button type="button" class="btn pos" id="lo-btn-start">▶ 启动引擎</button>`}
-          <button type="button" class="btn" id="lo-btn-step">立即扫描一步</button>
-          <button type="button" class="btn warn" id="lo-btn-reset">按新本金重置账本</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title-group">
-            <span class="eyebrow">RISK TIERS · 35M CROSS-CYCLE CALIBRATED (V2 ULTRA-WR)</span>
-            <h2 class="card-title">风险杠杆档位（52.4% 胜率 · 12h 中位持仓 · 3 年最大连亏 8 笔）</h2>
+    root.innerHTML = `
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <div>
+            <h2 class="pm-card-title">运行模式与币安实盘接入</h2>
+            <div class="pm-card-sub">全仓 (Cross) · 单向持仓 (One-Way) · 影子与实盘账本完全隔离</div>
           </div>
-          <input type="hidden" id="lo-f-tier" value="${esc(activeTier)}" />
+          <div class="mode-seg">
+            <button type="button" id="btn-mode-shadow" class="${!isLive ? "active-shadow" : ""}">影子模拟</button>
+            <button type="button" id="btn-mode-live" class="${isLive ? "active-live" : ""}">币安实盘 LIVE</button>
+          </div>
+        </div>
+
+        <div class="pm-banner ${d.api_configured ? "pos" : "warn"}" style="margin-bottom:12px">
+          <span>
+            ${d.api_configured
+              ? `已加载币安 API Key：<code>${esc(d.masked_key)}</code>`
+              : `未配置币安 API 密钥（请在服务器环境变量设置 <code>BINANCE_API_KEY</code> 与 <code>BINANCE_API_SECRET</code> 后重启服务）`}
+          </span>
+          <button type="button" class="pm-btn sm" id="btn-preflight">测试币安连接</button>
+        </div>
+
+        ${preflightMsg ? `<div class="pm-banner ${preflightOk ? "pos" : "neg"}" style="margin-bottom:12px"><span>${esc(preflightMsg)}</span></div>` : ""}
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="pm-btn primary sm" id="lo-btn-step">立即扫描</button>
+          <button type="button" class="pm-btn danger sm" id="lo-btn-flatten">一键平仓并暂停</button>
+          <button type="button" class="pm-btn ghost sm" id="lo-btn-reset">重置当前账本</button>
+        </div>
+      </section>
+
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <h2 class="pm-card-title">风险档位（默认 1.0x 起步）</h2>
+          <input type="hidden" id="lo-f-tier" value="${esc(cfg.risk_tier || "1.0x")}" />
         </div>
         <div class="tier-grid" id="lo-tiers">
           ${presets.map((p) => `
-            <button type="button" class="tier-card ${activeTier === p.id ? "active" : ""}" data-tier="${esc(p.id)}">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <b>${esc(p.label)}</b>
-                ${p.id === "1.5x" ? '<span class="pill warn">推荐</span>' : ""}
+            <button type="button" class="tier-card ${cfg.risk_tier === p.id ? "active" : ""}" data-tier="${esc(p.id)}">
+              <div class="oco-top">
+                <strong>${esc(p.label)}</strong>
+                <span class="pill blue">${(p.risk_per_trade * 100).toFixed(1)}%R</span>
               </div>
-              <div class="mono" style="font-size:15px;font-weight:700">${(p.risk_per_trade * 100).toFixed(1)}%R <span class="muted" style="font-size:11px;font-weight:400">/ ${p.max_pos_lev}x · 总 ${p.max_total_gross_lev}x</span></div>
-              <div class="tier-stats">
-                <span>35月 <b>+${p.bt_ret_35m_pct ?? p.bt_ret_23m_pct}%</b></span>
+              <div class="tier-metrics">
                 <span>年化 <b>+${p.bt_ann_pct}%</b></span>
-                <span>回撤 <b>-${p.bt_max_dd_pct}%</b></span>
                 <span>夏普 <b>${p.bt_sharpe}</b></span>
+                <span>回撤 <b>-${p.bt_max_dd_pct}%</b></span>
+                <span>35月 <b>+${p.bt_ret_35m_pct}%</b></span>
               </div>
             </button>
           `).join("")}
         </div>
         <div class="sim-strip" id="lo-sim"></div>
-      </div>
+      </section>
 
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title-group">
-            <span class="eyebrow">PRECISION PARAMETERS</span>
-            <h2 class="card-title">策略参数配置</h2>
-          </div>
+      <section class="pm-card">
+        <div class="pm-card-head">
+          <h2 class="pm-card-title">策略参数配置</h2>
           <div style="display:flex;gap:8px">
-            <button type="button" class="btn ghost sm" id="lo-btn-def">恢复 1.5x 默认</button>
-            <button type="button" class="btn primary sm" id="lo-btn-save">保存配置</button>
+            <button type="button" class="pm-btn ghost sm" id="lo-btn-def">恢复 1.0x 默认</button>
+            <button type="button" class="pm-btn primary sm" id="lo-btn-save">保存配置</button>
           </div>
         </div>
         <div class="form-grid" style="margin-bottom:12px">
-          <div class="field"><label>初始本金 (USDT)</label><input id="lo-f-cap" type="number" step="500" min="100" value="${cfg.capital ?? 10000}" /></div>
-          <div class="field"><label>单笔风险 1R (%)</label><input id="lo-f-rpt" type="number" step="0.1" min="0.2" max="5" value="${((cfg.risk_per_trade ?? 0.012) * 100).toFixed(2)}" /></div>
-          <div class="field"><label>单仓最大杠杆 (x)</label><input id="lo-f-poslev" type="number" step="0.1" min="0.5" max="10" value="${cfg.max_pos_lev ?? 2.2}" /></div>
-          <div class="field"><label>组合总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 6.0}" /></div>
-          <div class="field"><label>最大止损上限 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
+          <div class="field"><label>${isLive ? "记账起点本金 (USDT)" : "影子本金 (USDT)"}</label><input id="lo-f-cap" type="number" step="500" min="100" value="${cfg.capital ?? 10000}" /></div>
+          <div class="field"><label>单笔风险 1R (%)</label><input id="lo-f-rpt" type="number" step="0.1" min="0.2" max="5" value="${((cfg.risk_per_trade ?? 0.008) * 100).toFixed(2)}" /></div>
+          <div class="field"><label>单仓杠杆上限 (x)</label><input id="lo-f-poslev" type="number" step="0.1" min="0.5" max="10" value="${cfg.max_pos_lev ?? 1.5}" /></div>
+          <div class="field"><label>总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 4.5}" /></div>
+          <div class="field"><label>最大止损 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
           <div class="field"><label>单币冷却 (h)</label><input id="lo-f-cool" type="number" step="6" min="0" max="240" value="${cfg.cooldown_hours ?? 72}" /></div>
           <div class="field"><label>UTC 日内熔断 (R)</label><input id="lo-f-brk" type="number" step="0.5" min="0" max="20" value="${cfg.daily_loss_limit_r ?? 6.0}" /></div>
           <div class="field"><label>B 挂单跑飞撤单 (%)</label><input id="lo-f-brun" type="number" step="5" min="10" max="100" value="${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}" /></div>
           <div class="field"><label>最大并发持仓</label><input id="lo-f-maxpos" type="number" min="1" max="12" value="${cfg.max_total_positions ?? 5}" /></div>
+          <div class="field"><label>策略 B 槽位上限</label><input id="lo-f-bmax" type="number" min="1" max="6" value="${cfg.sleeve_b_max_pos ?? 2}" /></div>
           <div class="field"><label>Top-N 流动性池</label><input id="lo-f-topn" type="number" step="5" min="20" max="150" value="${cfg.top_n_liquid ?? 80}" /></div>
-          <div class="field"><label>7日日均额门槛 ($M)</label><input id="lo-f-minvol" type="number" step="5" min="1" max="200" value="${Math.round((cfg.min_daily_vol_usd ?? 15_000_000) / 1e6)}" /></div>
-          <div class="field"><label>行情代理 URL (可选)</label><input id="lo-f-proxy" type="text" value="${esc(cfg.proxy_url || "")}" placeholder="直连留空" /></div>
+          <div class="field"><label>行情代理 URL</label><input id="lo-f-proxy" type="text" value="${esc(cfg.proxy_url || "")}" placeholder="直连留空" /></div>
         </div>
-        <div class="grid-3">
-          <label class="check-row"><div><strong>启用复利滚存</strong><small>1R 随当前净值自动缩放</small></div><input id="lo-f-comp" type="checkbox" ${cfg.compounding !== false ? "checked" : ""} /></label>
+        <div class="pm-grid-3">
+          <label class="check-row"><div><strong>复利滚存</strong><small>1R 随权益自动缩放</small></div><input id="lo-f-comp" type="checkbox" ${cfg.compounding !== false ? "checked" : ""} /></label>
           <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>2.8ATR / 1.2R · 最多 3 仓</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
-          <label class="check-row"><div><strong>策略 B · 3d 急拉做空</strong><small>2.7ATR / 0.9R · 最多 2 仓</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
+          <label class="check-row"><div><strong>策略 B · 3d 急拉做空</strong><small>2.7ATR / 0.9R · 跑飞撤单</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
         </div>
-      </div>
+      </section>
     `;
 
     const updateSim = () => {
       const cap = Math.max(100, Number(document.getElementById("lo-f-cap")?.value) || 10000);
-      const rpt = Math.max(0.2, Number(document.getElementById("lo-f-rpt")?.value) || 1.2) / 100;
-      const posLev = Math.max(0.5, Number(document.getElementById("lo-f-poslev")?.value) || 2.2);
-      const grossLev = Math.max(1, Number(document.getElementById("lo-f-grosslev")?.value) || 6.0);
+      const rpt = Math.max(0.2, Number(document.getElementById("lo-f-rpt")?.value) || 0.8) / 100;
+      const posLev = Math.max(0.5, Number(document.getElementById("lo-f-poslev")?.value) || 1.5);
+      const grossLev = Math.max(1, Number(document.getElementById("lo-f-grosslev")?.value) || 4.5);
       const brkR = Math.max(0, Number(document.getElementById("lo-f-brk")?.value) || 6.0);
       const oneR = cap * rpt;
       const sim = document.getElementById("lo-sim");
       if (sim) {
         sim.innerHTML = `
           <div class="sim-cell"><span>单笔止损 (1R)</span><strong class="warn">${fmtUsd(oneR)}</strong></div>
-          <div class="sim-cell"><span>策略A 止盈 (1.2R)</span><strong class="pos">+${fmtUsd(oneR * 1.2)}</strong></div>
-          <div class="sim-cell"><span>策略B 止盈 (0.9R)</span><strong class="info">+${fmtUsd(oneR * 0.9)}</strong></div>
-          <div class="sim-cell"><span>单仓 / 总名义上限</span><strong>${fmtUsd(cap * posLev, 0)} / ${fmtUsd(cap * grossLev, 0)}</strong></div>
-          <div class="sim-cell"><span>日内熔断 (-${fmtNum(brkR, 1)}R)</span><strong class="neg">-${fmtUsd(oneR * brkR)}</strong></div>
+          <div class="sim-cell"><span>A 止盈 (1.2R)</span><strong class="pos">+${fmtUsd(oneR * 1.2)}</strong></div>
+          <div class="sim-cell"><span>B 止盈 (0.9R)</span><strong class="info">+${fmtUsd(oneR * 0.9)}</strong></div>
+          <div class="sim-cell"><span>单仓 / 总上限</span><strong>${fmtUsd(cap * posLev, 0)} / ${fmtUsd(cap * grossLev, 0)}</strong></div>
+          <div class="sim-cell"><span>熔断 (-${fmtNum(brkR, 1)}R)</span><strong class="neg">-${fmtUsd(oneR * brkR)}</strong></div>
         `;
       }
     };
@@ -465,7 +512,7 @@ export function createLimitOcoView() {
       document.getElementById(id)?.addEventListener("input", updateSim);
     });
 
-    body.querySelectorAll("#lo-tiers [data-tier]").forEach((btn) => {
+    root.querySelectorAll("#lo-tiers [data-tier]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const p = presets.find((x) => x.id === btn.dataset.tier);
         if (!p) return;
@@ -473,24 +520,60 @@ export function createLimitOcoView() {
         document.getElementById("lo-f-rpt").value = (p.risk_per_trade * 100).toFixed(2);
         document.getElementById("lo-f-poslev").value = p.max_pos_lev;
         document.getElementById("lo-f-grosslev").value = p.max_total_gross_lev;
-        body.querySelectorAll("#lo-tiers .tier-card").forEach((c) => c.classList.toggle("active", c === btn));
+        root.querySelectorAll("#lo-tiers .tier-card").forEach((c) => c.classList.toggle("active", c === btn));
         updateSim();
       });
     });
 
-    document.getElementById("lo-btn-start")?.addEventListener("click", () => runAction("/api/limitoco/start", {}, "限价 V2 引擎已启动"));
-    document.getElementById("lo-btn-stop")?.addEventListener("click", () => runAction("/api/limitoco/stop", {}, "限价 V2 引擎已暂停"));
-    document.getElementById("lo-btn-step")?.addEventListener("click", () => runAction("/api/limitoco/step", {}, "已完成一次行情扫描"));
-    document.getElementById("lo-btn-reset")?.addEventListener("click", () => {
-      const cap = Math.max(100, Number(document.getElementById("lo-f-cap")?.value) || 10000);
-      if (confirm(`确认以 ${fmtUsd(cap, 0)} 重置限价 V2 影子账本（清零历史成交与持仓）？`)) {
-        runAction("/api/limitoco/reset", { capital: cap }, "账本已重置为干净的 V2 基线");
+    document.getElementById("btn-preflight")?.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const rep = await apiPost("/api/limitoco/preflight", {});
+        preflightOk = !!rep.ok;
+        preflightMsg = rep.message || (rep.ok ? "连接成功" : "连接失败");
+        showToast(preflightMsg, rep.ok ? "pos" : "neg", 4500);
+        renderSettings();
+      } catch (e) {
+        preflightOk = false;
+        preflightMsg = e.message;
+        renderSettings();
+      } finally {
+        busy = false;
       }
     });
+
+    document.getElementById("btn-mode-shadow")?.addEventListener("click", () => {
+      if (data.mode === "shadow") return;
+      if (confirm("切换回影子模拟模式？（实盘引擎将先暂停，已有实盘仓位请自行确认）")) {
+        runAction("/api/limitoco/mode", { mode: "shadow" }, "已切换至影子模式");
+      }
+    });
+    document.getElementById("btn-mode-live")?.addEventListener("click", () => {
+      if (data.mode === "live") return;
+      if (confirm("确认切换至「币安实盘 LIVE」模式？（系统将先校验 API 与单向全仓模式，切换后默认暂停，点击启动才会发真实订单）")) {
+        runAction("/api/limitoco/mode", { mode: "live" }, "已切换至币安实盘模式");
+      }
+    });
+
+    document.getElementById("lo-btn-step")?.addEventListener("click", () => runAction("/api/limitoco/step", {}, "扫描完成"));
+    document.getElementById("lo-btn-flatten")?.addEventListener("click", () => {
+      const msg = isLive
+        ? "【实盘警告】确认立即撤销所有策略挂单、市价平掉所有策略持仓并暂停实盘？"
+        : "确认撤销所有影子挂单、平掉所有影子持仓并暂停？";
+      if (confirm(msg)) runAction("/api/limitoco/flatten", {}, "已平仓并暂停");
+    });
+    document.getElementById("lo-btn-reset")?.addEventListener("click", () => {
+      const cap = Math.max(100, Number(document.getElementById("lo-f-cap")?.value) || 10000);
+      if (confirm(`确认以 ${fmtUsd(cap, 0)} 重置当前账本？`)) {
+        runAction("/api/limitoco/reset", { capital: cap }, "账本已重置");
+      }
+    });
+
     document.getElementById("lo-btn-def")?.addEventListener("click", () => {
-      const def = presets.find((x) => x.id === "1.5x");
+      const def = presets.find((x) => x.id === "1.0x");
       if (def) {
-        document.getElementById("lo-f-tier").value = "1.5x";
+        document.getElementById("lo-f-tier").value = "1.0x";
         document.getElementById("lo-f-rpt").value = (def.risk_per_trade * 100).toFixed(2);
         document.getElementById("lo-f-poslev").value = def.max_pos_lev;
         document.getElementById("lo-f-grosslev").value = def.max_total_gross_lev;
@@ -500,66 +583,62 @@ export function createLimitOcoView() {
       document.getElementById("lo-f-brk").value = "6.0";
       document.getElementById("lo-f-brun").value = "60";
       document.getElementById("lo-f-maxpos").value = "5";
+      document.getElementById("lo-f-bmax").value = "2";
       document.getElementById("lo-f-topn").value = "80";
-      document.getElementById("lo-f-minvol").value = "15";
       updateSim();
-      showToast("已恢复 1.5x 默认值，请点击保存", "info");
+      showToast("已恢复 1.0x 默认值，请点击保存", "info");
     });
+
     document.getElementById("lo-btn-save")?.addEventListener("click", () => {
+      const bMax = parseInt(document.getElementById("lo-f-bmax")?.value || "2", 10);
       const payload = {
-        risk_tier: document.getElementById("lo-f-tier")?.value || "1.5x",
+        risk_tier: document.getElementById("lo-f-tier")?.value || "1.0x",
         capital: Number(document.getElementById("lo-f-cap")?.value) || 10000,
-        risk_per_trade: (Number(document.getElementById("lo-f-rpt")?.value) || 1.2) / 100,
-        max_pos_lev: Number(document.getElementById("lo-f-poslev")?.value) || 2.2,
-        max_total_gross_lev: Number(document.getElementById("lo-f-grosslev")?.value) || 6.0,
+        risk_per_trade: (Number(document.getElementById("lo-f-rpt")?.value) || 0.8) / 100,
+        max_pos_lev: Number(document.getElementById("lo-f-poslev")?.value) || 1.5,
+        max_total_gross_lev: Number(document.getElementById("lo-f-grosslev")?.value) || 4.5,
         max_sl_pct: (Number(document.getElementById("lo-f-maxsl")?.value) || 14) / 100,
         cooldown_hours: parseInt(document.getElementById("lo-f-cool")?.value || "72", 10),
         daily_loss_limit_r: Number(document.getElementById("lo-f-brk")?.value) || 6.0,
         b_pend_runaway_frac: (Number(document.getElementById("lo-f-brun")?.value) || 60) / 100,
         max_total_positions: parseInt(document.getElementById("lo-f-maxpos")?.value || "5", 10),
+        sleeve_b_max_pos: bMax,
+        sleeve_b_max_same_side: bMax,
         top_n_liquid: parseInt(document.getElementById("lo-f-topn")?.value || "80", 10),
-        min_daily_vol_usd: (Number(document.getElementById("lo-f-minvol")?.value) || 15) * 1_000_000,
         proxy_url: (document.getElementById("lo-f-proxy")?.value || "").trim(),
         compounding: !!document.getElementById("lo-f-comp")?.checked,
         enabled_a: !!document.getElementById("lo-f-ena")?.checked,
         enabled_b: !!document.getElementById("lo-f-enb")?.checked,
       };
-      runAction("/api/limitoco/config", payload, "限价 V2 配置已保存");
+      runAction("/api/limitoco/config", payload, "配置已保存");
     });
   }
 
-  async function runAction(url, payload, okMsg) {
-    if (busy) return;
-    busy = true;
-    try {
-      await apiPost(url, payload);
-      showToast(okMsg, "pos");
-      await load();
-    } catch (e) {
-      showToast(`操作失败：${e.message}`, "neg");
-    } finally {
-      busy = false;
-    }
-  }
-
   return {
-    title: "限价 V2",
-    subtitle: "Binance USD-M · V2 UltraWR",
-    pollMs: 25_000,
-    async mount(el) {
+    async mount(el, initialTab = "board") {
       root = el;
+      tab = initialTab;
       cdTimer = setInterval(updateCountdown, 1000);
       await load();
     },
-    async refresh() {
-      if (subtab !== "settings") await load();
+    setTab(next) {
+      tab = next;
+      render();
     },
-    unmount() {
-      if (cdTimer) {
-        clearInterval(cdTimer);
-        cdTimer = null;
+    async refresh() {
+      await load();
+    },
+    async poll() {
+      if (tab !== "settings") await load();
+    },
+    async toggleRun() {
+      if (!data) return;
+      if (data.running) {
+        await runAction("/api/limitoco/stop", {}, "已暂停");
+      } else {
+        if (data.mode === "live" && !confirm("确认启动币安 USD-M 实盘自动下单？")) return;
+        await runAction("/api/limitoco/start", {}, data.mode === "live" ? "币安实盘已启动" : "影子引擎已启动");
       }
-      root = null;
     },
   };
 }
