@@ -16,18 +16,18 @@
 //!     - 纯 Maker GTX 限价 `close ∓ 0.15*ATR24`（12h 过期）；SL `2.8*ATR24`（0.5%~14%），TP `1.2R`，最长持仓 `168h`
 //!   - 策略 B（空头反弹急拉做空，最多 2 仓 / 仅做空 / 冷却 72h）：
 //!     - `close < EMA336` + 72h 涨幅 >= +6% + 因果日线采样 `RSI(2) >= 90` + 资金费 >= -2bp
-//!     - 纯 Maker GTX 挂卖 `close + 0.20*ATR24`（12h 过期）；SL `2.7*ATR24`（0.5%~14%），TP `0.9R`，最长持仓 `96h`
-//!   - 全局风控：总计最多 5 仓、默认 1.5x 档位（单笔 1.2%R 复利，单仓上限 2.2x，总杠杆上限 6.0x）、日内 UTC 已实现亏损 `-3R` 自动熔断。
+//!     - 纯 Maker GTX 挂卖 `close + 0.20*ATR24`（12h 过期；未成交先走 >= 60% 止盈距离则半途跑飞撤单）；SL `2.7*ATR24`（0.5%~14%），TP `0.9R`，最长持仓 `96h`
+//!   - 全局风控：总计最多 5 仓、默认 1.5x 档位（单笔 1.2%R 复利，单仓上限 2.2x，总杠杆上限 6.0x）、日内 UTC 已实现亏损 `-6R` 自动熔断。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 86_400_000;
 pub const STRATEGY_ID: &str = "binance_limit_oco_ab_v2_ultrawr";
-pub const ENGINE_VERSION: &str = "v2.0-rust-ultrawr-dyn80-sl14";
+pub const ENGINE_VERSION: &str = "v2.1-rust-ultrawr-dyn80-sl14-brun60";
 pub(crate) const FAPI_BASE_DEFAULT: &str = "https://fapi.binance.com";
-pub(crate) const MAX_BARS_CACHE: usize = 440;
-pub(crate) const COLD_FETCH_LIMIT: usize = 400;
+pub(crate) const MAX_BARS_CACHE: usize = 700;
+pub(crate) const COLD_FETCH_LIMIT: usize = 650;
 
 pub(crate) const COMMODITY_SYMBOLS: &[&str] = &[
     "XAUUSDT", "XAGUSDT", "CLUSDT", "BZUSDT", "NATGASUSDT", "COPPERUSDT", "PAXGUSDT",

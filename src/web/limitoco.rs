@@ -40,6 +40,7 @@ pub(super) struct LimitOcoConfigBody {
     max_sl_pct: Option<f64>,
     cooldown_hours: Option<i64>,
     daily_loss_limit_r: Option<f64>,
+    b_pend_runaway_frac: Option<f64>,
     top_n_liquid: Option<usize>,
     min_daily_vol_usd: Option<f64>,
     enabled_a: Option<bool>,
@@ -107,6 +108,7 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.max_sl_pct { cfg.max_sl_pct = v; }
     if let Some(v) = body.cooldown_hours { cfg.cooldown_hours = v; }
     if let Some(v) = body.daily_loss_limit_r { cfg.daily_loss_limit_r = v; }
+    if let Some(v) = body.b_pend_runaway_frac { cfg.b_pend_runaway_frac = v; }
     if let Some(v) = body.top_n_liquid { cfg.top_n_liquid = v; }
     if let Some(v) = body.min_daily_vol_usd { cfg.min_daily_vol_usd = v; }
     if let Some(v) = body.enabled_a { cfg.enabled_a = v; }

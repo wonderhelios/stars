@@ -245,6 +245,16 @@ impl LimitOcoState {
         equity
     }
 
+    fn pending_runaway_px(&self, pend: &PendingOrder) -> (f64, f64) {
+        let frac = if pend.sleeve == "B" && self.config.b_pend_runaway_frac > 0.0 {
+            self.config.b_pend_runaway_frac.clamp(0.10, 1.0)
+        } else {
+            1.0
+        };
+        let px = pend.limit_px + frac * (pend.tp_px - pend.limit_px);
+        (px, frac)
+    }
+
     #[cfg(test)]
     pub fn process_closed_bar(
         &mut self,
@@ -397,7 +407,8 @@ impl LimitOcoState {
             };
             pend.age_hours += 1;
 
-            let ran_away = (pend.side == 1 && b.high >= pend.tp_px) || (pend.side == -1 && b.low <= pend.tp_px);
+            let (runaway_px, runaway_frac) = self.pending_runaway_px(&pend);
+            let ran_away = (pend.side == 1 && b.high >= runaway_px) || (pend.side == -1 && b.low <= runaway_px);
             let lim = pend.limit_px;
             let mut filled = (pend.side == 1 && b.low <= lim * (1.0 - self.config.entry_pen))
                 || (pend.side == -1 && b.high >= lim * (1.0 + self.config.entry_pen));
@@ -497,6 +508,21 @@ impl LimitOcoState {
 
             if ran_away {
                 self.funnel.runaway += 1;
+                if runaway_frac < 0.999 {
+                    self.log_event(
+                        bar_close_ms,
+                        "RUNAWAY",
+                        &sym,
+                        &pend.sleeve,
+                        format!(
+                            "[{}] {} K线极值已达止盈距离 {:.0}%（阈值 {:.6}），撤销未成交挂单",
+                            pend.sleeve,
+                            sym,
+                            runaway_frac * 100.0,
+                            runaway_px
+                        ),
+                    );
+                }
                 continue;
             }
             if pend.age_hours >= pend.expire_hours {
@@ -763,7 +789,8 @@ impl LimitOcoState {
                 None => continue,
             };
             let lim = pend.limit_px;
-            let ran_away = (pend.side == 1 && px >= pend.tp_px) || (pend.side == -1 && px <= pend.tp_px);
+            let (runaway_px, runaway_frac) = self.pending_runaway_px(&pend);
+            let ran_away = (pend.side == 1 && px >= runaway_px) || (pend.side == -1 && px <= runaway_px);
             let filled = (pend.side == 1 && px <= lim * (1.0 - self.config.entry_pen))
                 || (pend.side == -1 && px >= lim * (1.0 + self.config.entry_pen));
 
@@ -859,13 +886,19 @@ impl LimitOcoState {
 
             if ran_away {
                 self.funnel.runaway += 1;
-                self.log_event(
-                    ts_ms,
-                    "RUNAWAY",
-                    &sym,
-                    &pend.sleeve,
-                    format!("[{}] {} 市价 {:.6} 已直接触及止盈位 {:.6}，撤销未成交挂单", pend.sleeve, sym, px, pend.tp_px),
-                );
+                let msg = if runaway_frac < 0.999 {
+                    format!(
+                        "[{}] {} 市价 {:.6} 已达止盈距离 {:.0}%（阈值 {:.6}），撤销未成交挂单",
+                        pend.sleeve,
+                        sym,
+                        px,
+                        runaway_frac * 100.0,
+                        runaway_px
+                    )
+                } else {
+                    format!("[{}] {} 市价 {:.6} 已直接触及止盈位 {:.6}，撤销未成交挂单", pend.sleeve, sym, px, pend.tp_px)
+                };
+                self.log_event(ts_ms, "RUNAWAY", &sym, &pend.sleeve, msg);
                 continue;
             }
 

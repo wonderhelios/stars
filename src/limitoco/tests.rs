@@ -360,4 +360,94 @@ mod tests {
         assert_eq!(st.trades[0].reason, "TP");
         assert!(st.trades[0].r_mult > 1.4);
     }
+
+    #[test]
+    fn sleeve_b_partial_runaway_cancels_at_60pct_while_sleeve_a_stays_at_100pct() {
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), 1_735_689_600_000);
+        assert!((st.config.b_pend_runaway_frac - 0.60).abs() < 1e-9);
+        assert!((st.config.daily_loss_limit_r - 6.0).abs() < 1e-9);
+
+        // Sleeve B short: limit=100, tp=90 -> 60% runaway threshold = 94.0
+        let sig_b = SignalOrder {
+            sleeve: "B".into(),
+            symbol: "BSYMUSDT".into(),
+            side: -1,
+            limit_px: 100.0,
+            sl_px: 111.11,
+            tp_px: 90.0,
+            expire_bars: 12,
+            max_hold_bars: 96,
+            score: 0.10,
+            sl_pct: 0.1111,
+            tp_pct: 0.10,
+            signal_close: 99.0,
+            atr24: 4.0,
+            funding_rate: 0.0,
+            reason: "test_b".into(),
+        };
+        // Sleeve A short: limit=100, tp=90 -> stays at 100% (90.0)
+        let sig_a = SignalOrder {
+            sleeve: "A".into(),
+            symbol: "ASYMUSDT".into(),
+            side: -1,
+            limit_px: 100.0,
+            sl_px: 108.33,
+            tp_px: 90.0,
+            expire_bars: 12,
+            max_hold_bars: 168,
+            score: 3.0,
+            sl_pct: 0.0833,
+            tp_pct: 0.10,
+            signal_close: 99.0,
+            atr24: 3.0,
+            funding_rate: 0.0,
+            reason: "test_a".into(),
+        };
+        assert!(st.place_pending(sig_b, 1_735_689_600_000, Some(99.0)));
+        assert!(st.place_pending(sig_a, 1_735_689_600_000, Some(99.0)));
+
+        // Mark drops to 95.0 (50% of TP): neither should cancel
+        let mut marks = HashMap::new();
+        marks.insert("BSYMUSDT".into(), 95.0);
+        marks.insert("ASYMUSDT".into(), 95.0);
+        let mut ac = HashMap::new();
+        ac.insert("BSYMUSDT".into(), "crypto".into());
+        ac.insert("ASYMUSDT".into(), "crypto".into());
+        st.process_intrabar_marks(&marks, &ac, 1_735_689_600_000 + 5 * 60_000);
+        assert!(st.pending.contains_key("BSYMUSDT"));
+        assert!(st.pending.contains_key("ASYMUSDT"));
+
+        // Mark drops to 93.8 (62% of TP): Sleeve B MUST cancel as RUNAWAY; Sleeve A MUST remain
+        marks.insert("BSYMUSDT".into(), 93.8);
+        marks.insert("ASYMUSDT".into(), 93.8);
+        st.process_intrabar_marks(&marks, &ac, 1_735_689_600_000 + 10 * 60_000);
+        assert!(!st.pending.contains_key("BSYMUSDT"), "Sleeve B should cancel at >=60% TP distance");
+        assert!(st.pending.contains_key("ASYMUSDT"), "Sleeve A must stay resting until full TP");
+        assert_eq!(st.funnel.runaway, 1);
+        assert_eq!(st.events.last().unwrap().kind, "RUNAWAY");
+
+        // Mark drops to 89.9 (past full TP): now Sleeve A cancels
+        marks.insert("ASYMUSDT".into(), 89.9);
+        st.process_intrabar_marks(&marks, &ac, 1_735_689_600_000 + 15 * 60_000);
+        assert!(!st.pending.contains_key("ASYMUSDT"));
+        assert_eq!(st.funnel.runaway, 2);
+    }
+
+    #[test]
+    fn v20_state_load_migrates_breaker_3r_to_6r_and_defaults_brun_60() {
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), 1_735_689_600_000);
+        st.version = "v2.0-rust-ultrawr-dyn80-sl14".into();
+        st.config.daily_loss_limit_r = 3.0;
+        let tmp = std::env::temp_dir().join(format!("stars_limitoco_mig_{}.json", std::process::id()));
+        // Strip b_pend_runaway_frac to simulate legacy v2.0 persisted file
+        let mut val = serde_json::to_value(&st).unwrap();
+        val["config"].as_object_mut().unwrap().remove("b_pend_runaway_frac");
+        std::fs::write(&tmp, serde_json::to_vec(&val).unwrap()).unwrap();
+
+        let loaded = LimitOcoState::load(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded.version, ENGINE_VERSION);
+        assert!((loaded.config.daily_loss_limit_r - 6.0).abs() < 1e-9);
+        assert!((loaded.config.b_pend_runaway_frac - 0.60).abs() < 1e-9);
+    }
 }

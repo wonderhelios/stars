@@ -81,8 +81,8 @@ impl MarketDataCache {
             by_ts.insert(t, r);
         }
         let all: Vec<(i64, f64)> = by_ts.into_iter().collect();
-        let trimmed = if all.len() > 120 {
-            all[all.len() - 120..].to_vec()
+        let trimmed = if all.len() > 240 {
+            all[all.len() - 240..].to_vec()
         } else {
             all
         };
@@ -354,7 +354,7 @@ pub async fn step_once(
                 let cached_bars_len = cache.bars.get(&sym).map(|v| v.len()).unwrap_or(0);
                 let cached_last_bar = cache.bars.get(&sym).and_then(|v| v.last()).map(|b| b.open_time_ms).unwrap_or(0);
                 let cached_last_fund = cache.funding.get(&sym).and_then(|v| v.last()).map(|x| x.0).unwrap_or(0);
-                let k_lim = if cached_bars_len >= 360 && cached_last_bar >= latest_closed_bar_ts - 6 * HOUR_MS {
+                let k_lim = if cached_bars_len >= 600 && cached_last_bar >= latest_closed_bar_ts - 6 * HOUR_MS {
                     8usize
                 } else {
                     COLD_FETCH_LIMIT
@@ -362,7 +362,7 @@ pub async fn step_once(
                 let (f_start, f_lim) = if cached_last_fund >= cur_hour_open - 9 * HOUR_MS {
                     (cached_last_fund + 1, 12usize)
                 } else {
-                    (cur_hour_open - 7 * DAY_MS, 30usize)
+                    (cur_hour_open - 7 * DAY_MS, 200usize)
                 };
 
                 join_set.spawn(async move {

@@ -426,7 +426,8 @@ export function createLimitOcoView() {
           <div class="field"><label>组合总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 6.0}" /></div>
           <div class="field"><label>最大止损上限 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
           <div class="field"><label>单币冷却 (h)</label><input id="lo-f-cool" type="number" step="6" min="0" max="240" value="${cfg.cooldown_hours ?? 72}" /></div>
-          <div class="field"><label>UTC 日内熔断 (R)</label><input id="lo-f-brk" type="number" step="0.5" min="0" max="20" value="${cfg.daily_loss_limit_r ?? 3.0}" /></div>
+          <div class="field"><label>UTC 日内熔断 (R)</label><input id="lo-f-brk" type="number" step="0.5" min="0" max="20" value="${cfg.daily_loss_limit_r ?? 6.0}" /></div>
+          <div class="field"><label>B 挂单跑飞撤单 (%)</label><input id="lo-f-brun" type="number" step="5" min="10" max="100" value="${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}" /></div>
           <div class="field"><label>最大并发持仓</label><input id="lo-f-maxpos" type="number" min="1" max="12" value="${cfg.max_total_positions ?? 5}" /></div>
           <div class="field"><label>Top-N 流动性池</label><input id="lo-f-topn" type="number" step="5" min="20" max="150" value="${cfg.top_n_liquid ?? 80}" /></div>
           <div class="field"><label>7日日均额门槛 ($M)</label><input id="lo-f-minvol" type="number" step="5" min="1" max="200" value="${Math.round((cfg.min_daily_vol_usd ?? 15_000_000) / 1e6)}" /></div>
@@ -445,7 +446,7 @@ export function createLimitOcoView() {
       const rpt = Math.max(0.2, Number(document.getElementById("lo-f-rpt")?.value) || 1.2) / 100;
       const posLev = Math.max(0.5, Number(document.getElementById("lo-f-poslev")?.value) || 2.2);
       const grossLev = Math.max(1, Number(document.getElementById("lo-f-grosslev")?.value) || 6.0);
-      const brkR = Math.max(0, Number(document.getElementById("lo-f-brk")?.value) || 3.0);
+      const brkR = Math.max(0, Number(document.getElementById("lo-f-brk")?.value) || 6.0);
       const oneR = cap * rpt;
       const sim = document.getElementById("lo-sim");
       if (sim) {
@@ -496,7 +497,8 @@ export function createLimitOcoView() {
       }
       document.getElementById("lo-f-maxsl").value = "14.0";
       document.getElementById("lo-f-cool").value = "72";
-      document.getElementById("lo-f-brk").value = "3.0";
+      document.getElementById("lo-f-brk").value = "6.0";
+      document.getElementById("lo-f-brun").value = "60";
       document.getElementById("lo-f-maxpos").value = "5";
       document.getElementById("lo-f-topn").value = "80";
       document.getElementById("lo-f-minvol").value = "15";
@@ -512,7 +514,8 @@ export function createLimitOcoView() {
         max_total_gross_lev: Number(document.getElementById("lo-f-grosslev")?.value) || 6.0,
         max_sl_pct: (Number(document.getElementById("lo-f-maxsl")?.value) || 14) / 100,
         cooldown_hours: parseInt(document.getElementById("lo-f-cool")?.value || "72", 10),
-        daily_loss_limit_r: Number(document.getElementById("lo-f-brk")?.value) || 3.0,
+        daily_loss_limit_r: Number(document.getElementById("lo-f-brk")?.value) || 6.0,
+        b_pend_runaway_frac: (Number(document.getElementById("lo-f-brun")?.value) || 60) / 100,
         max_total_positions: parseInt(document.getElementById("lo-f-maxpos")?.value || "5", 10),
         top_n_liquid: parseInt(document.getElementById("lo-f-topn")?.value || "80", 10),
         min_daily_vol_usd: (Number(document.getElementById("lo-f-minvol")?.value) || 15) * 1_000_000,

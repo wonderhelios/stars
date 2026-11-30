@@ -33,11 +33,11 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             risk_per_trade: 0.008,
             max_pos_lev: 1.5,
             max_total_gross_lev: 4.5,
-            bt_ann_pct: 72.7,
-            bt_ret_35m_pct: 368.0,
+            bt_ann_pct: 80.2,
+            bt_ret_35m_pct: 428.4,
             bt_max_dd_pct: 15.5,
             bt_worst_day_pct: -5.1,
-            bt_sharpe: 1.91,
+            bt_sharpe: 2.03,
         },
         RiskTierPreset {
             id: "1.5x".into(),
@@ -45,11 +45,11 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             risk_per_trade: 0.012,
             max_pos_lev: 2.2,
             max_total_gross_lev: 6.0,
-            bt_ann_pct: 120.1,
-            bt_ret_35m_pct: 828.6,
+            bt_ann_pct: 134.6,
+            bt_ret_35m_pct: 1015.0,
             bt_max_dd_pct: 22.4,
             bt_worst_day_pct: -7.6,
-            bt_sharpe: 1.92,
+            bt_sharpe: 2.04,
         },
         RiskTierPreset {
             id: "2.0x".into(),
@@ -92,7 +92,8 @@ fn d_b_max_ss() -> usize { 2 }
 fn d_min_sl() -> f64 { 0.005 }
 fn d_max_sl() -> f64 { 0.14 }
 fn d_cooldown() -> i64 { 72 }
-fn d_daily_loss_r() -> f64 { 3.0 }
+fn d_daily_loss_r() -> f64 { 6.0 }
+fn d_b_pend_runaway_frac() -> f64 { 0.60 }
 fn d_top_n() -> usize { 80 }
 fn d_min_vol() -> f64 { 15_000_000.0 }
 fn d_split_jump() -> f64 { 0.35 }
@@ -137,6 +138,9 @@ pub struct LimitOcoConfig {
     pub cooldown_hours: i64,
     #[serde(default = "d_daily_loss_r")]
     pub daily_loss_limit_r: f64,
+    /// Sleeve B 挂单半途跑飞撤单阈值（占 TP 距离比例，默认 0.60；Sleeve A 固定 1.0）。
+    #[serde(default = "d_b_pend_runaway_frac")]
+    pub b_pend_runaway_frac: f64,
     #[serde(default = "d_top_n")]
     pub top_n_liquid: usize,
     #[serde(default = "d_min_vol")]
@@ -182,6 +186,7 @@ impl Default for LimitOcoConfig {
             max_sl_pct: d_max_sl(),
             cooldown_hours: d_cooldown(),
             daily_loss_limit_r: d_daily_loss_r(),
+            b_pend_runaway_frac: d_b_pend_runaway_frac(),
             top_n_liquid: d_top_n(),
             min_daily_vol_usd: d_min_vol(),
             split_jump_pct: d_split_jump(),
@@ -237,6 +242,10 @@ impl LimitOcoConfig {
         self.max_sl_pct = self.max_sl_pct.clamp(0.04, 0.25);
         self.cooldown_hours = self.cooldown_hours.clamp(0, 240);
         self.daily_loss_limit_r = self.daily_loss_limit_r.clamp(0.0, 20.0);
+        if !self.b_pend_runaway_frac.is_finite() || self.b_pend_runaway_frac <= 0.0 {
+            self.b_pend_runaway_frac = d_b_pend_runaway_frac();
+        }
+        self.b_pend_runaway_frac = self.b_pend_runaway_frac.clamp(0.10, 1.0);
         self.top_n_liquid = self.top_n_liquid.clamp(20, 150);
         self.min_daily_vol_usd = self.min_daily_vol_usd.clamp(1_000_000.0, 200_000_000.0);
         self.proxy_url = self.proxy_url.trim().to_string();
@@ -560,6 +569,10 @@ impl LimitOcoState {
     pub fn load(path: &Path) -> Self {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(mut st) = serde_json::from_slice::<Self>(&bytes) {
+                // One-time migration from v2.0 (-3R default) to v2.1 (-6R calibrated default)
+                if st.version.starts_with("v2.0-") && (st.config.daily_loss_limit_r - 3.0).abs() < 1e-9 {
+                    st.config.daily_loss_limit_r = d_daily_loss_r();
+                }
                 st.config.sanitize();
                 st.strategy = STRATEGY_ID.into();
                 st.version = ENGINE_VERSION.into();
