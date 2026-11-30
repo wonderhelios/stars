@@ -102,9 +102,8 @@ export function createLimitOcoView() {
       <section class="pm-hero">
         <div class="pm-hero-main">
           <div class="pm-hero-label">
-            <span class="pill ${isLive ? "pos" : "blue"}">${isLive ? "BINANCE LIVE" : "SHADOW"} · ${esc(d.margin_mode || "全仓 · 单向")}</span>
+            <span class="pill ${isLive ? "pos" : "blue"}">${isLive ? "BINANCE LIVE" : "SHADOW"} · ${esc(cfg.risk_tier || "1.0x")}</span>
             <span class="pill ${btcPillCls}">BTC ${esc(btc.label || "—")}</span>
-            <span class="pill">${esc(cfg.risk_tier || "1.0x")}</span>
           </div>
           <div class="pm-hero-val">${fmtUsd(d.equity)}</div>
           <div class="pm-hero-delta">
@@ -207,7 +206,8 @@ export function createLimitOcoView() {
               const marker = 50 + prog * 0.5;
               const fillLeft = prog >= 0 ? 50 : marker;
               const fillW = Math.abs(prog) * 0.5;
-              const barCol = prog >= 0 ? "var(--pos)" : "var(--neg)";
+              const barGrad = prog >= 0 ? "linear-gradient(90deg,#16a34a,#4ade80)" : "linear-gradient(90deg,#f43f5e,#dc2626)";
+              const dotCol = prog >= 0 ? "#4ade80" : "#fb7185";
               return `
                 <div class="oco-card">
                   <div class="oco-top">
@@ -224,8 +224,8 @@ export function createLimitOcoView() {
 
                   <div class="oco-rail">
                     <div class="oco-rail-center"></div>
-                    <div class="oco-rail-fill" style="left:${fillLeft.toFixed(1)}%;width:${fillW.toFixed(1)}%;background:${barCol}"></div>
-                    <div class="oco-rail-dot" style="left:${marker.toFixed(1)}%;background:${barCol}"></div>
+                    <div class="oco-rail-fill" style="left:${fillLeft.toFixed(1)}%;width:${fillW.toFixed(1)}%;background:${barGrad}"></div>
+                    <div class="oco-rail-dot" style="left:${marker.toFixed(1)}%;background:${dotCol};color:${dotCol}"></div>
                   </div>
 
                   <div class="oco-prices">
