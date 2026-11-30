@@ -476,23 +476,69 @@ impl BinanceClient {
         client_oid: &str,
     ) -> Result<BinanceOrder> {
         let close_side = if pos_side == 1 { "SELL" } else { "BUY" };
+        // Binance USD-M Futures migrated STOP_MARKET / conditional orders to `/fapi/v1/algoOrder` (error -4120 on `/fapi/v1/order`).
         let v = self
             .send_signed(
                 reqwest::Method::POST,
-                "/fapi/v1/order",
+                "/fapi/v1/algoOrder",
                 &[
+                    ("algoType", "CONDITIONAL".into()),
                     ("symbol", symbol.to_string()),
                     ("side", close_side.into()),
                     ("type", "STOP_MARKET".into()),
-                    ("stopPrice", stop_px_str.to_string()),
+                    ("triggerPrice", stop_px_str.to_string()),
                     ("closePosition", "true".into()),
                     ("workingType", "MARK_PRICE".into()),
                     ("priceProtect", "TRUE".into()),
-                    ("newClientOrderId", client_oid.to_string()),
+                    ("clientAlgoId", client_oid.to_string()),
                 ],
             )
             .await?;
-        Ok(parse_order(&v))
+        Ok(parse_algo_order(&v))
+    }
+
+    pub async fn fetch_open_algo_orders(&self, symbol: Option<&str>) -> Result<Vec<BinanceOrder>> {
+        let params: Vec<(&str, String)> = match symbol {
+            Some(s) => vec![("symbol", s.to_string())],
+            None => vec![],
+        };
+        let v = self.send_signed(reqwest::Method::GET, "/fapi/v1/openAlgoOrders", &params).await?;
+        let mut out = Vec::new();
+        let arr_opt = v
+            .as_array()
+            .or_else(|| v.get("orders").and_then(|x| x.as_array()));
+        if let Some(arr) = arr_opt {
+            for item in arr {
+                out.push(parse_algo_order(item));
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn query_algo_order(&self, algo_id: i64) -> Result<BinanceOrder> {
+        let v = self
+            .send_signed(
+                reqwest::Method::GET,
+                "/fapi/v1/algoOrder",
+                &[("algoId", algo_id.to_string())],
+            )
+            .await?;
+        Ok(parse_algo_order(&v))
+    }
+
+    pub async fn cancel_algo_order(&self, algo_id: i64) -> Result<bool> {
+        match self
+            .send_signed(
+                reqwest::Method::DELETE,
+                "/fapi/v1/algoOrder",
+                &[("algoId", algo_id.to_string())],
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) if e.to_string().contains("-2011") || e.to_string().contains("-2013") => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn place_tp_limit_reduce(
@@ -630,10 +676,11 @@ impl BinanceClient {
             }
         };
         let orders = self.fetch_open_orders(None).await.unwrap_or_default();
+        let algo_orders = self.fetch_open_algo_orders(None).await.unwrap_or_default();
         rep.total_margin_balance = acct.total_margin_balance;
         rep.available_balance = acct.available_balance;
         rep.open_positions_count = acct.positions.len();
-        rep.open_orders_count = orders.len();
+        rep.open_orders_count = orders.len() + algo_orders.len();
         rep.ok = true;
         rep.message = format!(
             "预检通过 · 单向全仓 · 权益 ${:.2}（可用 ${:.2}）· 现有 {} 仓 / {} 挂单",
@@ -662,6 +709,40 @@ fn parse_order(v: &Value) -> BinanceOrder {
         stop_price: pf("stopPrice"),
         orig_qty: pf("origQty"),
         executed_qty: pf("executedQty"),
+        update_time: v.get("updateTime").and_then(|x| x.as_i64()).unwrap_or(0),
+    }
+}
+
+pub(crate) fn parse_algo_order(v: &Value) -> BinanceOrder {
+    let pf = |k: &str| -> f64 {
+        v.get(k)
+            .and_then(|x| x.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| x.as_f64()))
+            .unwrap_or(0.0)
+    };
+    let trigger_px = pf("triggerPrice");
+    let actual_px = pf("actualPrice");
+    BinanceOrder {
+        order_id: v.get("algoId").and_then(|x| x.as_i64()).unwrap_or(0),
+        client_order_id: v.get("clientAlgoId").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        symbol: v.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_uppercase(),
+        status: v
+            .get("algoStatus")
+            .or_else(|| v.get("status"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_uppercase(),
+        side: v.get("side").and_then(|x| x.as_str()).unwrap_or("").to_uppercase(),
+        order_type: v
+            .get("orderType")
+            .or_else(|| v.get("type"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("STOP_MARKET")
+            .to_uppercase(),
+        price: pf("price"),
+        avg_price: if actual_px > 0.0 { actual_px } else { trigger_px },
+        stop_price: trigger_px,
+        orig_qty: pf("quantity"),
+        executed_qty: pf("actualQty"),
         update_time: v.get("updateTime").and_then(|x| x.as_i64()).unwrap_or(0),
     }
 }

@@ -484,5 +484,21 @@ mod tests {
         let (q, qs) = round_qty_floor(0.2689, &flt);
         assert!((q - 0.268).abs() < 1e-9);
         assert_eq!(qs, "0.268");
+
+        // Verify Binance Algo Order API response parsing (STOP_MARKET migrated off /fapi/v1/order)
+        let algo = super::binance::parse_algo_order(&json!({
+            "algoId": 145110023,
+            "clientAlgoId": "stars_sl_a_VVVUSDT_12345",
+            "symbol": "VVVUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "type": "STOP_MARKET",
+            "triggerPrice": "25.025",
+            "actualPrice": "0.00000"
+        }));
+        assert_eq!(algo.order_id, 145110023);
+        assert_eq!(algo.client_order_id, "stars_sl_a_VVVUSDT_12345");
+        assert_eq!(algo.status, "NEW");
+        assert!((algo.stop_price - 25.025).abs() < 1e-9);
     }
 }

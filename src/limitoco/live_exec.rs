@@ -67,7 +67,9 @@ async fn reconcile_live(
 
     let acct = binance.fetch_account().await?;
     let open_orders = binance.fetch_open_orders(None).await?;
+    let open_algo_orders = binance.fetch_open_algo_orders(None).await.unwrap_or_default();
     let open_by_id: HashMap<i64, &BinanceOrder> = open_orders.iter().map(|o| (o.order_id, o)).collect();
+    let open_algo_by_id: HashMap<i64, &BinanceOrder> = open_algo_orders.iter().map(|o| (o.order_id, o)).collect();
 
     // Sync real Binance equity & initialize baseline capital on clean live ledger
     let live_eq = acct.total_margin_balance;
@@ -261,12 +263,12 @@ async fn reconcile_live(
                 }
             }
             if let Some(sl_id) = pos.sl_order_id {
-                if let Ok(o) = binance.query_order(&sym, sl_id).await {
-                    if o.status == "FILLED" {
+                if let Ok(o) = binance.query_algo_order(sl_id).await {
+                    if o.status == "TRIGGERED" || o.status == "FINISHED" || o.status == "FILLED" {
                         exit_reason = "SL";
                         if o.avg_price > 0.0 { exit_px = o.avg_price; }
-                    } else if o.status == "NEW" || o.status == "PARTIALLY_FILLED" {
-                        let _ = binance.cancel_order(&sym, sl_id).await;
+                    } else if o.status == "NEW" || o.status == "WORKING" {
+                        let _ = binance.cancel_algo_order(sl_id).await;
                     }
                 }
             }
@@ -301,7 +303,7 @@ async fn reconcile_live(
 
         if pos.hold_bars >= pos.max_hold_bars {
             // Time exit: cancel brackets & market close
-            if let Some(id) = pos.sl_order_id { let _ = binance.cancel_order(&sym, id).await; }
+            if let Some(id) = pos.sl_order_id { let _ = binance.cancel_algo_order(id).await; }
             if let Some(id) = pos.tp_order_id { let _ = binance.cancel_order(&sym, id).await; }
             let (_, qty_str) = round_qty_floor(pos.qty, &flt);
             let oid = make_client_oid("tm", &pos.sleeve, &sym, ts_ms);
@@ -318,8 +320,8 @@ async fn reconcile_live(
                 }
             }
         } else {
-            // Self-heal missing SL/TP bracket orders if needed
-            let has_sl = pos.sl_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
+            // Self-heal missing SL (algo) / TP (standard limit) bracket orders if needed
+            let has_sl = pos.sl_order_id.map(|id| open_algo_by_id.contains_key(&id)).unwrap_or(false);
             let has_tp = pos.tp_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
             if !has_sl {
                 let (_, sl_str) = round_price(pos.sl_px, &flt, RoundMode::Nearest);
@@ -611,7 +613,7 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
     let mut canceled = 0usize;
     let mut closed = 0usize;
 
-    // 1. Cancel all `stars_` open orders on Binance
+    // 1. Cancel all `stars_` standard & algo open orders on Binance
     if let Ok(orders) = binance.fetch_open_orders(None).await {
         for o in orders {
             if o.client_order_id.starts_with(CLIENT_OID_PREFIX)
@@ -619,6 +621,17 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
                 || state.positions.contains_key(&o.symbol)
             {
                 if binance.cancel_order(&o.symbol, o.order_id).await.unwrap_or(false) {
+                    canceled += 1;
+                }
+            }
+        }
+    }
+    if let Ok(algos) = binance.fetch_open_algo_orders(None).await {
+        for o in algos {
+            if o.client_order_id.starts_with(CLIENT_OID_PREFIX)
+                || state.positions.contains_key(&o.symbol)
+            {
+                if binance.cancel_algo_order(o.order_id).await.unwrap_or(false) {
                     canceled += 1;
                 }
             }
