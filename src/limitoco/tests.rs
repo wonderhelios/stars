@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(tag_b, "ok");
         let sb = sig_b.unwrap();
         assert_eq!(sb.side, -1);
-        assert!((sb.tp_pct / sb.sl_pct - 0.9).abs() < 1e-6);
+        assert!((sb.tp_pct / sb.sl_pct - 0.40).abs() < 1e-6);
     }
 
     #[test]
@@ -500,5 +500,135 @@ mod tests {
         assert_eq!(algo.client_order_id, "stars_sl_a_VVVUSDT_12345");
         assert_eq!(algo.status, "NEW");
         assert!((algo.stop_price - 25.025).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sleeve_b_v22_requires_positive_funding_and_uses_wide_sl_tight_tp() {
+        let mut bars = Vec::with_capacity(420);
+        let t0 = 1_735_689_600_000i64;
+        // 350 bars drifting down from 200 -> 100 so EMA336 stays well above 110,
+        // then 72h rip +10% (from 100 -> 110) with high daily RSI2 >= 90 and ~3.8% ATR (4.5*ATR ~= 17% SL)
+        for i in 0..420usize {
+            let close = if i < 348 {
+                200.0 - (i as f64) * (100.0 / 348.0)
+            } else {
+                100.0 + ((i - 347) as f64) * (10.0 / 72.0)
+            };
+            bars.push(Bar1h {
+                open_time_ms: t0 + (i as i64) * HOUR_MS,
+                open: close,
+                high: close * 1.022,
+                low: close * 0.978,
+                close,
+                volume: 50_000.0,
+                quote_volume: 5_000_000.0,
+            });
+        }
+        let idx = bars.len() - 1;
+        let cfg = LimitOcoConfig::default();
+        assert!((cfg.b_max_sl_pct - 0.20).abs() < 1e-9);
+        assert!((cfg.max_sl_pct_for("B") - 0.20).abs() < 1e-9);
+        assert!((cfg.max_sl_pct_for("A") - 0.14).abs() < 1e-9);
+
+        // Negative funding (-1bp) must now be blocked under V2.2 PosF Sleeve B
+        let neg_ind = compute_indicators(&bars, &[(bars[idx].open_time_ms, -0.0001)], 0.35, 72);
+        let (sig_neg, tag_neg) = detect_sleeve_b("RIPUSDT", &bars, &neg_ind, idx, &cfg);
+        assert!(sig_neg.is_none());
+        assert_eq!(tag_neg, "b_fund_blocked");
+
+        // Positive funding (+1bp) passes, uses SL=4.5*ATR / TP=0.40R, and accepts 14% < SL <= 20%
+        let pos_ind = compute_indicators(&bars, &[(bars[idx].open_time_ms, 0.0001)], 0.35, 72);
+        let (sig_pos, tag_pos) = detect_sleeve_b("RIPUSDT", &bars, &pos_ind, idx, &cfg);
+        assert_eq!(tag_pos, "ok");
+        let sig = sig_pos.expect("expected valid V2.2 Sleeve B signal");
+        assert_eq!(sig.side, -1);
+        let atr = pos_ind.atr24[idx];
+        let expected_lim = bars[idx].close + 0.20 * atr;
+        let expected_r = 4.5 * atr;
+        assert!((sig.limit_px - expected_lim).abs() < 1e-9);
+        assert!((sig.sl_px - (expected_lim + expected_r)).abs() < 1e-9);
+        assert!((sig.tp_px - (expected_lim - 0.40 * expected_r)).abs() < 1e-9);
+        assert!(sig.sl_pct > 0.14 && sig.sl_pct <= 0.20);
+    }
+
+    #[test]
+    fn live_free2x_queue_and_score_priority_replacement() {
+        use super::live_exec::{excess_live_pending_to_cancel, plan_live_pending_slot};
+
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), 1_735_689_600_000);
+        let mk_pos = |sym: &str, slv: &str| OpenPosition {
+            sleeve: slv.into(),
+            symbol: sym.into(),
+            asset_class: "crypto".into(),
+            side: -1,
+            entry_ts: 1,
+            last_fund_ts: 1,
+            entry_px: 100.0,
+            mark_px: 100.0,
+            qty: 1.0,
+            notional: 100.0,
+            risk_usd: 10.0,
+            sl_px: 110.0,
+            tp_px: 96.0,
+            sl_pct: 10.0,
+            tp_pct: 4.0,
+            max_hold_bars: 96,
+            max_hold_hours: 96,
+            hold_bars: 1,
+            hold_hours: 1,
+            fee_usd: 0.0,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "t".into(),
+            sl_order_id: Some(1),
+            tp_order_id: Some(2),
+            is_live: true,
+        };
+        let mk_pend = |sym: &str, slv: &str, score: f64| PendingOrder {
+            sleeve: slv.into(),
+            symbol: sym.into(),
+            side: -1,
+            limit_px: 101.0,
+            mark_px: 100.0,
+            dist_to_fill_pct: 1.0,
+            sl_px: 110.0,
+            tp_px: 97.4,
+            sl_pct: 8.9,
+            tp_pct: 3.56,
+            expire_hours: 12,
+            max_hold_bars: 96,
+            age_hours: 1,
+            score,
+            funding_bp: 1.0,
+            created_ts: 1,
+            reason: "t".into(),
+            exchange_order_id: Some(10),
+            client_order_id: Some("cid".into()),
+            order_qty: 1.0,
+        };
+
+        // Sleeve B max=2, open=1 -> free=1 -> free_2x allows 2 racing pending orders
+        st.positions.insert("OPEN1".into(), mk_pos("OPEN1", "B"));
+        assert_eq!(plan_live_pending_slot(&st, "B", -1, 0.10), Ok(None));
+        st.pending.insert("P1".into(), mk_pend("P1", "B", 0.10));
+        assert_eq!(plan_live_pending_slot(&st, "B", -1, 0.15), Ok(None));
+        st.pending.insert("P2".into(), mk_pend("P2", "B", 0.15));
+
+        // Queue is now full (2/2): lower-score rejected, higher-score replaces lowest-score P1
+        assert_eq!(plan_live_pending_slot(&st, "B", -1, 0.08), Err(()));
+        assert_eq!(plan_live_pending_slot(&st, "B", -1, 0.25), Ok(Some("P1".into())));
+
+        // If 3 pending somehow exist with free=1, excess_live_pending_to_cancel trims lowest score only
+        st.pending.insert("P3".into(), mk_pend("P3", "B", 0.25));
+        assert_eq!(excess_live_pending_to_cancel(&st), vec!["P1".to_string()]);
+
+        // Once 2nd Sleeve B position opens (free=0), ALL remaining B pending orders cancel immediately
+        st.positions.insert("OPEN2".into(), mk_pos("OPEN2", "B"));
+        assert_eq!(plan_live_pending_slot(&st, "B", -1, 0.99), Err(()));
+        let mut canceled = excess_live_pending_to_cancel(&st);
+        canceled.sort();
+        assert_eq!(canceled, vec!["P1".to_string(), "P2".to_string(), "P3".to_string()]);
     }
 }

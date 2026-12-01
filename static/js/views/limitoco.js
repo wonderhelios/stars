@@ -198,7 +198,7 @@ export function createLimitOcoView() {
           <div class="oco-top">
             <div>
               <strong>策略 B · 3d 急拉做空</strong>
-              <div class="pm-card-sub">2.7 ATR SL · 0.9R TP · 跑飞 ${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}% 撤单</div>
+              <div class="pm-card-sub">4.5 ATR SL · 0.40R TP · 正费率 · 跑飞 ${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}% 撤单</div>
             </div>
             <span class="pill blue">${slvB.open || 0}/${slvB.max || 2} 仓 · ${slvB.pending || 0} 挂</span>
           </div>
@@ -502,7 +502,7 @@ export function createLimitOcoView() {
         <div class="pm-grid-3">
           <label class="check-row"><div><strong>复利滚存</strong><small>1R 随权益自动缩放</small></div><input id="lo-f-comp" type="checkbox" ${cfg.compounding !== false ? "checked" : ""} /></label>
           <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>2.8ATR / 1.2R · 最多 3 仓</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
-          <label class="check-row"><div><strong>策略 B · 3d 急拉做空</strong><small>2.7ATR / 0.9R · 跑飞撤单</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
+          <label class="check-row"><div><strong>策略 B · 3d 急拉做空</strong><small>4.5ATR / 0.40R · 正费率 · 跑飞撤单</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
         </div>
       </section>
     `;
@@ -519,7 +519,7 @@ export function createLimitOcoView() {
         sim.innerHTML = `
           <div class="sim-cell"><span>单笔止损 (1R)</span><strong class="warn">${fmtUsd(oneR)}</strong></div>
           <div class="sim-cell"><span>A 止盈 (1.2R)</span><strong class="pos">+${fmtUsd(oneR * 1.2)}</strong></div>
-          <div class="sim-cell"><span>B 止盈 (0.9R)</span><strong class="info">+${fmtUsd(oneR * 0.9)}</strong></div>
+          <div class="sim-cell"><span>B 止盈 (0.40R)</span><strong class="info">+${fmtUsd(oneR * 0.4)}</strong></div>
           <div class="sim-cell"><span>单仓 / 总上限</span><strong>${fmtUsd(cap * posLev, 0)} / ${fmtUsd(cap * grossLev, 0)}</strong></div>
           <div class="sim-cell"><span>熔断 (-${fmtNum(brkR, 1)}R)</span><strong class="neg">-${fmtUsd(oneR * brkR)}</strong></div>
         `;

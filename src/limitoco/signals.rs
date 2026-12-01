@@ -334,8 +334,8 @@ pub fn detect_sleeve_b(
     const RIP_PCT: f64 = 0.06;
     const RSI2_MIN: f64 = 90.0;
     const LIMIT_ATR: f64 = 0.20;
-    const SL_ATR: f64 = 2.7;
-    const TP_RR: f64 = 0.9;
+    const SL_ATR: f64 = 4.5;
+    const TP_RR: f64 = 0.40;
 
     if idx < 340 || idx >= bars.len() {
         return (None, "warmup");
@@ -358,7 +358,7 @@ pub fn detect_sleeve_b(
         return (None, "b_rsi_blocked");
     }
     let fr = ind.last_funding[idx];
-    if fr < -0.0002 {
+    if fr < 0.0 {
         return (None, "b_fund_blocked");
     }
     let lim = cl + LIMIT_ATR * atr;
@@ -369,7 +369,7 @@ pub fn detect_sleeve_b(
     let sl = lim + r;
     let tp = lim - TP_RR * r;
     let sl_pct = (lim - sl).abs() / lim;
-    if sl_pct < cfg.min_sl_pct || sl_pct > cfg.max_sl_pct {
+    if sl_pct < cfg.min_sl_pct || sl_pct > cfg.b_max_sl_pct {
         return (None, "b_sl_rejected");
     }
     let tp_pct = (tp - lim).abs() / lim;
@@ -390,10 +390,10 @@ pub fn detect_sleeve_b(
             atr24: atr,
             funding_rate: fr,
             reason: format!(
-                "空头趋势3日急拉+{:.1}% · 日RSI2={:.0} · 费率{:+.2}bp",
+                "空头3日急拉+{:.1}% · 正费率{:+.2}bp · 日RSI2={:.0} (4.5ATR/0.4R)",
                 ret72 * 100.0,
-                rsi2,
-                fr * 10_000.0
+                fr * 10_000.0,
+                rsi2
             ),
         }),
         "ok",

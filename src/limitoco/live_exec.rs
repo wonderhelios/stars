@@ -345,48 +345,38 @@ async fn reconcile_live(
     }
 
     // 3. Defense-in-depth: cancel any remaining resting live pending orders if total/sleeve/same-side slots are now full
-    let rem_pend_syms: Vec<String> = state.pending.keys().cloned().collect();
-    for sym in rem_pend_syms {
+    // 2.5. Auto-cancel excess resting GTX pending orders whenever fills hit slot caps
+    // or shrink `free * 2` racing capacity (keeping highest-score resting orders).
+    let to_cancel = excess_live_pending_to_cancel(state);
+    for sym in to_cancel {
         let Some(pend) = state.pending.remove(&sym) else {
             continue;
         };
-        let slv_pos_n = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
-        let slv_same_n = state
-            .positions
-            .values()
-            .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
-            .count();
-        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
-            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
-        } else {
-            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
-        };
-        let slots_full = state.positions.len() >= state.config.max_total_positions
-            || slv_pos_n >= slv_max
-            || slv_same_n >= slv_ss_max;
-        if slots_full {
-            if let Some(oid) = pend.exchange_order_id {
-                let _ = binance.cancel_order(&sym, oid).await;
-            }
-            state.log_event(
-                ts_ms,
-                "INFO",
-                &sym,
-                &pend.sleeve,
-                format!(
-                    "[{}] {} 实盘槽位已满（总 {}/{} · 策略{} {}/{}），自动撤销多余挂单",
-                    pend.sleeve,
-                    sym,
-                    state.positions.len(),
-                    state.config.max_total_positions,
-                    pend.sleeve,
-                    slv_pos_n,
-                    slv_max
-                ),
-            );
-            continue;
+        if let Some(oid) = pend.exchange_order_id {
+            let _ = binance.cancel_order(&sym, oid).await;
         }
-        state.pending.insert(sym, pend);
+        let slv_pos_n = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
+        let slv_max = if pend.sleeve == "A" {
+            state.config.sleeve_a_max_pos
+        } else {
+            state.config.sleeve_b_max_pos
+        };
+        state.log_event(
+            ts_ms,
+            "INFO",
+            &sym,
+            &pend.sleeve,
+            format!(
+                "[{}] {} 实盘槽位收缩（总 {}/{} · 策略{} {}/{}），自动撤销多余挂单",
+                pend.sleeve,
+                sym,
+                state.positions.len(),
+                state.config.max_total_positions,
+                pend.sleeve,
+                slv_pos_n,
+                slv_max
+            ),
+        );
     }
 
     // Recompute derived stats using real Binance equity
@@ -421,6 +411,154 @@ async fn reconcile_live(
     Ok(())
 }
 
+/// Pure decision helper for live `free_2x` pending queue + score-priority replacement.
+/// Returns:
+/// - `Ok(None)` if the new signal fits directly into `free_slots * 2` resting capacity.
+/// - `Ok(Some(victim_sym))` if the queue is at its `free_slots * 2` cap, and `new_score`
+///   strictly beats the lowest-score resting order `victim_sym` (which should be canceled first).
+/// - `Err(())` if no open slots remain (`free == 0`) or `new_score` does not beat any resting order.
+pub(super) fn plan_live_pending_slot(
+    state: &LimitOcoState,
+    sleeve: &str,
+    side: i8,
+    new_score: f64,
+) -> std::result::Result<Option<String>, ()> {
+    let (slv_max, slv_ss_max) = if sleeve == "A" {
+        (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+    } else {
+        (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+    };
+    let free_total = state.config.max_total_positions.saturating_sub(state.positions.len());
+    let slv_open = state.positions.values().filter(|p| p.sleeve == sleeve).count();
+    let slv_same_open = state
+        .positions
+        .values()
+        .filter(|p| p.sleeve == sleeve && p.side == side)
+        .count();
+    let free_slv = slv_max.saturating_sub(slv_open);
+    let free_ss = slv_ss_max.saturating_sub(slv_same_open);
+    if free_total == 0 || free_slv == 0 || free_ss == 0 {
+        return Err(());
+    }
+
+    let cap_total = free_total * 2;
+    let cap_slv = free_slv * 2;
+    let cap_ss = free_ss * 2;
+
+    let pend_total = state.pending.len();
+    let pend_slv: Vec<(&String, &PendingOrder)> = state
+        .pending
+        .iter()
+        .filter(|(_, p)| p.sleeve == sleeve)
+        .collect();
+    let pend_ss: Vec<(&String, &PendingOrder)> = pend_slv
+        .iter()
+        .copied()
+        .filter(|(_, p)| p.side == side)
+        .collect();
+
+    let need_ss = pend_ss.len() >= cap_ss;
+    let need_slv = pend_slv.len() >= cap_slv;
+    let need_total = pend_total >= cap_total;
+
+    if !need_ss && !need_slv && !need_total {
+        return Ok(None);
+    }
+
+    // Pick lowest-score (tie-break: oldest) resting order from the most constrained pool
+    let pool: Vec<(&String, &PendingOrder)> = if need_ss {
+        pend_ss
+    } else if need_slv {
+        pend_slv
+    } else {
+        // Total cap reached: prefer replacing lowest-score order of same sleeve
+        pend_slv
+    };
+    let worst = pool.into_iter().min_by(|a, b| {
+        a.1.score
+            .partial_cmp(&b.1.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.age_hours.cmp(&a.1.age_hours))
+            .then_with(|| a.0.cmp(b.0))
+    });
+    let rounded_new = (new_score * 10_000.0).round() / 10_000.0;
+    match worst {
+        Some((sym, ord)) if rounded_new > ord.score => Ok(Some(sym.clone())),
+        _ => Err(()),
+    }
+}
+
+/// Collect excess resting pending symbols to cancel after live fills reduce free slots.
+/// Drops ALL pending for full sleeves/sides/total, and trims remaining sleeves down to `free * 2`
+/// (keeping the highest-score resting orders).
+pub(super) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String> {
+    let mut to_cancel = Vec::new();
+    let free_total = state.config.max_total_positions.saturating_sub(state.positions.len());
+    if free_total == 0 {
+        return state.pending.keys().cloned().collect();
+    }
+
+    let mut survivors: Vec<(&String, &PendingOrder)> = Vec::new();
+    for (sym, pend) in &state.pending {
+        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
+            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+        } else {
+            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+        };
+        let slv_open = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
+        let ss_open = state
+            .positions
+            .values()
+            .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
+            .count();
+        if slv_open >= slv_max || ss_open >= slv_ss_max {
+            to_cancel.push(sym.clone());
+        } else {
+            survivors.push((sym, pend));
+        }
+    }
+
+    // Trim per-sleeve and per-side down to free * 2, keeping highest score
+    survivors.sort_by(|a, b| {
+        b.1.score
+            .partial_cmp(&a.1.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.age_hours.cmp(&b.1.age_hours))
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    let mut kept_total = 0usize;
+    let mut kept_slv: HashMap<&str, usize> = HashMap::new();
+    let mut kept_ss: HashMap<(&str, i8), usize> = HashMap::new();
+    for (sym, pend) in survivors {
+        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
+            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+        } else {
+            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+        };
+        let slv_open = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
+        let ss_open = state
+            .positions
+            .values()
+            .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
+            .count();
+        let cap_slv = slv_max.saturating_sub(slv_open) * 2;
+        let cap_ss = slv_ss_max.saturating_sub(ss_open) * 2;
+        let cap_total = free_total * 2;
+
+        let cur_slv = *kept_slv.get(pend.sleeve.as_str()).unwrap_or(&0);
+        let cur_ss = *kept_ss.get(&(pend.sleeve.as_str(), pend.side)).unwrap_or(&0);
+        if kept_total < cap_total && cur_slv < cap_slv && cur_ss < cap_ss {
+            kept_total += 1;
+            *kept_slv.entry(pend.sleeve.as_str()).or_insert(0) += 1;
+            *kept_ss.entry((pend.sleeve.as_str(), pend.side)).or_insert(0) += 1;
+        } else {
+            to_cancel.push(sym.clone());
+        }
+    }
+    to_cancel
+}
+
 async fn submit_live_signals(
     state: &mut LimitOcoState,
     binance: &BinanceClient,
@@ -433,39 +571,11 @@ async fn submit_live_signals(
     if equity <= 0.0 {
         return;
     }
-    let pend_notional: f64 = state.pending.values().map(|p| p.order_qty * p.limit_px).sum();
-    let mut gross_notional = state.gross_notional + pend_notional;
     let target_lev = (state.config.max_pos_lev.ceil() as u32).clamp(2, 10);
 
     for sig in signals {
         let sym = sig.symbol.clone();
         if state.positions.contains_key(&sym) || state.pending.contains_key(&sym) {
-            continue;
-        }
-        // In live mode, count BOTH open positions and resting GTX pending orders toward slot caps
-        // so concurrent fills on the exchange can never exceed sleeve/total limits.
-        let total_committed = state.positions.len() + state.pending.len();
-        let slv_committed = state.positions.values().filter(|p| p.sleeve == sig.sleeve).count()
-            + state.pending.values().filter(|p| p.sleeve == sig.sleeve).count();
-        let slv_same_committed = state
-            .positions
-            .values()
-            .filter(|p| p.sleeve == sig.sleeve && p.side == sig.side)
-            .count()
-            + state
-                .pending
-                .values()
-                .filter(|p| p.sleeve == sig.sleeve && p.side == sig.side)
-                .count();
-        let (slv_max, slv_ss_max) = if sig.sleeve == "A" {
-            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
-        } else {
-            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
-        };
-        if total_committed >= state.config.max_total_positions
-            || slv_committed >= slv_max
-            || slv_same_committed >= slv_ss_max
-        {
             continue;
         }
 
@@ -492,14 +602,14 @@ async fn submit_live_signals(
         }
 
         let sl_dist = (lim_px - sig.sl_px).abs() / lim_px.max(1e-12);
-        if sl_dist < state.config.min_sl_pct || sl_dist > state.config.max_sl_pct {
+        if sl_dist < state.config.min_sl_pct || sl_dist > state.config.max_sl_pct_for(&sig.sleeve) {
             continue;
         }
 
         let size_base = if state.config.compounding { equity } else { state.capital };
         let risk_usd = size_base * state.config.risk_per_trade;
         let notional = (risk_usd / sl_dist).min(size_base * state.config.max_pos_lev);
-        if gross_notional + notional > equity * state.config.max_total_gross_lev {
+        if state.gross_notional + notional > equity * state.config.max_total_gross_lev {
             continue;
         }
 
@@ -515,6 +625,34 @@ async fn submit_live_signals(
             continue;
         }
 
+        // Check free_2x queue capacity & optional score-priority replacement AFTER signal validation
+        // so we never cancel a valid resting order for a signal that fails GTX / min_notional checks.
+        let victim = match plan_live_pending_slot(state, &sig.sleeve, sig.side, sig.score) {
+            Ok(v) => v,
+            Err(()) => continue,
+        };
+        if let Some(victim_sym) = victim {
+            if let Some(old) = state.pending.remove(&victim_sym) {
+                if let Some(oid) = old.exchange_order_id {
+                    if let Err(e) = binance.cancel_order(&victim_sym, oid).await {
+                        warn!("高分替换撤单 {victim_sym} #{oid} 失败: {e}");
+                        state.pending.insert(victim_sym, old);
+                        continue;
+                    }
+                }
+                state.log_event(
+                    ts_ms,
+                    "INFO",
+                    &victim_sym,
+                    &old.sleeve,
+                    format!(
+                        "[{}] 高分替换：撤低分旧挂单 {} (score {:.3})，腾位给 {} (score {:.3})",
+                        old.sleeve, victim_sym, old.score, sym, sig.score
+                    ),
+                );
+            }
+        }
+
         if let Err(e) = binance.ensure_cross_and_leverage(&sym, target_lev).await {
             state.log_event(ts_ms, "ERROR", &sym, &sig.sleeve, format!("[{}] {} 设置全仓/{}x 杠杆失败: {e}", sig.sleeve, sym, target_lev));
             continue;
@@ -523,7 +661,6 @@ async fn submit_live_signals(
         let coid = make_client_oid("e", &sig.sleeve, &sym, ts_ms);
         match binance.place_gtx_limit(&sym, sig.side, &qty_str, &lim_str, &coid).await {
             Ok(ord) => {
-                gross_notional += qty * lim_px;
                 if sig.sleeve == "A" {
                     state.funnel.a_placed += 1;
                 } else {

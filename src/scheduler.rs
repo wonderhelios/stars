@@ -1,4 +1,6 @@
-//! Single background tokio loop for Limit-OCO V2.1 (60s intrabar tick + hourly bar scan).
+//! Background tokio loop for Limit-OCO V2.2:
+//! - Live mode with resting GTX pending orders: 5s fast fill-watcher & excess-cancel cadence.
+//! - Otherwise (shadow mode or live with 0 pending): 30s calm sync + hourly bar scan.
 
 use crate::web::AppState;
 use std::time::Duration;
@@ -7,7 +9,15 @@ pub fn spawn_all(state: &AppState) {
     let st = state.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            let sleep_secs = {
+                let guard = st.limitoco.lock().await;
+                if guard.config.running && guard.config.mode == "live" && !guard.pending.is_empty() {
+                    5
+                } else {
+                    30
+                }
+            };
+            tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
             let should_run = st.limitoco.lock().await.config.running;
             if !should_run {
                 continue;

@@ -93,6 +93,7 @@ fn d_b_max_pos() -> usize { 2 }
 fn d_b_max_ss() -> usize { 2 }
 fn d_min_sl() -> f64 { 0.005 }
 fn d_max_sl() -> f64 { 0.14 }
+fn d_b_max_sl() -> f64 { 0.20 }
 fn d_cooldown() -> i64 { 72 }
 fn d_daily_loss_r() -> f64 { 6.0 }
 fn d_b_pend_runaway_frac() -> f64 { 0.60 }
@@ -139,6 +140,9 @@ pub struct LimitOcoConfig {
     pub min_sl_pct: f64,
     #[serde(default = "d_max_sl")]
     pub max_sl_pct: f64,
+    /// Sleeve B 专属最大止损比例上限（V2.2 宽止损 4.5 ATR 默认 20%；Sleeve A 仍使用 `max_sl_pct = 14%`）。
+    #[serde(default = "d_b_max_sl")]
+    pub b_max_sl_pct: f64,
     #[serde(default = "d_cooldown")]
     pub cooldown_hours: i64,
     #[serde(default = "d_daily_loss_r")]
@@ -190,6 +194,7 @@ impl Default for LimitOcoConfig {
             sleeve_b_max_same_side: d_b_max_ss(),
             min_sl_pct: d_min_sl(),
             max_sl_pct: d_max_sl(),
+            b_max_sl_pct: d_b_max_sl(),
             cooldown_hours: d_cooldown(),
             daily_loss_limit_r: d_daily_loss_r(),
             b_pend_runaway_frac: d_b_pend_runaway_frac(),
@@ -210,6 +215,14 @@ impl Default for LimitOcoConfig {
 }
 
 impl LimitOcoConfig {
+    pub fn max_sl_pct_for(&self, sleeve: &str) -> f64 {
+        if sleeve == "B" {
+            self.b_max_sl_pct
+        } else {
+            self.max_sl_pct
+        }
+    }
+
     pub fn apply_tier_preset(&mut self, tier: &str) {
         let t = tier.trim();
         if let Some(p) = tier_presets().into_iter().find(|x| x.id == t) {
@@ -251,6 +264,10 @@ impl LimitOcoConfig {
         self.sleeve_b_max_same_side = self.sleeve_b_max_same_side.clamp(1, 6);
         self.min_sl_pct = self.min_sl_pct.clamp(0.002, 0.05);
         self.max_sl_pct = self.max_sl_pct.clamp(0.04, 0.25);
+        if !self.b_max_sl_pct.is_finite() || self.b_max_sl_pct <= 0.0 {
+            self.b_max_sl_pct = d_b_max_sl();
+        }
+        self.b_max_sl_pct = self.b_max_sl_pct.clamp(0.06, 0.30);
         self.cooldown_hours = self.cooldown_hours.clamp(0, 240);
         self.daily_loss_limit_r = self.daily_loss_limit_r.clamp(0.0, 20.0);
         if !self.b_pend_runaway_frac.is_finite() || self.b_pend_runaway_frac <= 0.0 {

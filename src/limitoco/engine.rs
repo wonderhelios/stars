@@ -438,7 +438,7 @@ impl LimitOcoState {
                     continue;
                 }
                 let sl_dist = (lim - pend.sl_px).abs() / lim;
-                if sl_dist < self.config.min_sl_pct || sl_dist > self.config.max_sl_pct {
+                if sl_dist < self.config.min_sl_pct || sl_dist > self.config.max_sl_pct_for(&pend.sleeve) {
                     continue;
                 }
                 let size_base = if self.config.compounding { equity } else { self.capital };
@@ -857,9 +857,7 @@ impl LimitOcoState {
                 }
             }
             cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
-            let existing_a_pend = self.pending.values().filter(|p| p.sleeve == "A").count();
-            let slots_a = (self.config.sleeve_a_max_pos * 2).saturating_sub(existing_a_pend);
-            out.extend(cands.into_iter().take(slots_a));
+            out.extend(cands.into_iter().take(self.config.sleeve_a_max_pos * 2));
         }
 
         // Sleeve B
@@ -892,9 +890,7 @@ impl LimitOcoState {
                 }
             }
             cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
-            let existing_b_pend = self.pending.values().filter(|p| p.sleeve == "B").count();
-            let slots_b = (self.config.sleeve_b_max_pos * 2).saturating_sub(existing_b_pend);
-            out.extend(cands.into_iter().take(slots_b));
+            out.extend(cands.into_iter().take(self.config.sleeve_b_max_pos * 2));
         }
 
         out
@@ -986,7 +982,7 @@ impl LimitOcoState {
                     continue;
                 }
                 let sl_dist = (lim - pend.sl_px).abs() / lim;
-                if sl_dist < self.config.min_sl_pct || sl_dist > self.config.max_sl_pct {
+                if sl_dist < self.config.min_sl_pct || sl_dist > self.config.max_sl_pct_for(&pend.sleeve) {
                     continue;
                 }
                 let size_base = if self.config.compounding { equity } else { self.capital };
