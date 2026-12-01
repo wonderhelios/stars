@@ -1,47 +1,112 @@
-/* Authentic Polymarket Dark-Slate Design Tokens — Clean, Flat, Crisp 1px Borders */
+/* Apple Pro Flagship Design Tokens — Default: OLED Pure Black (#000000), Optional: Crisp Pure White (#FFFFFF) */
 :root {
-  --bg: #15202b;
-  --surface: #1d2b39;
-  --surface-2: #243545;
-  --surface-hover: #27394b;
-  --surface-inset: #17232f;
+  --bg: #000000;
+  --nav-bg: rgba(0, 0, 0, 0.78);
+  --surface: #111113;
+  --surface-2: #18181b;
+  --surface-hover: #1c1c20;
+  --surface-pill: #1c1c1f;
+  --surface-inset: #0a0a0c;
 
-  --border: #2c3e50;
-  --border-soft: #233343;
-  --border-strong: #3a5066;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-soft: rgba(255, 255, 255, 0.055);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --top-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
   --ink: #ffffff;
-  --ink-2: #9ab0c4;
-  --ink-3: #667c92;
+  --ink-2: #a1a1aa;
+  --ink-3: #6e6e73;
 
-  /* Polymarket signature accents */
-  --blue: #2e86ff;
-  --blue-hover: #1b73ee;
-  --blue-bg: rgba(46, 134, 255, 0.14);
-  --blue-bd: rgba(46, 134, 255, 0.35);
+  /* Apple Pro OLED Accents */
+  --blue: #2997ff;
+  --blue-hover: #47a7ff;
+  --blue-bg: rgba(41, 151, 255, 0.14);
+  --blue-bd: rgba(41, 151, 255, 0.32);
 
-  /* Polymarket Yes (Green) & No (Red) */
-  --pos: #10d884;
-  --pos-solid: #00b86b;
-  --pos-bg: rgba(16, 216, 132, 0.13);
-  --pos-bd: rgba(16, 216, 132, 0.32);
+  --pos: #30d158;
+  --pos-solid: #28bd4d;
+  --pos-bg: rgba(48, 209, 88, 0.13);
+  --pos-bd: rgba(48, 209, 88, 0.28);
 
-  --neg: #ff646a;
-  --neg-solid: #e5484d;
-  --neg-bg: rgba(255, 100, 106, 0.13);
-  --neg-bd: rgba(255, 100, 106, 0.32);
+  --neg: #ff453a;
+  --neg-solid: #e83b30;
+  --neg-bg: rgba(255, 69, 58, 0.13);
+  --neg-bd: rgba(255, 69, 58, 0.28);
 
-  --warn: #f5b942;
-  --warn-bg: rgba(245, 185, 66, 0.13);
-  --warn-bd: rgba(245, 185, 66, 0.32);
+  --warn: #ff9f0a;
+  --warn-bg: rgba(255, 159, 10, 0.13);
+  --warn-bd: rgba(255, 159, 10, 0.28);
 
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --btn-sec-bg: rgba(255, 255, 255, 0.09);
+  --btn-sec-hover: rgba(255, 255, 255, 0.15);
+  --seg-active-bg: #27272a;
+  --rail-bg: #222226;
+  --dot-ring: #111113;
+  --tip-bg: rgba(20, 20, 23, 0.94);
 
-  --radius: 12px;
-  --radius-sm: 8px;
-  --radius-pill: 999px;
-  --shadow-sm: 0 2px 8px rgba(7, 13, 20, 0.22);
-  --shadow-lg: 0 12px 32px rgba(7, 13, 20, 0.42);
-  --nav-h: 58px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", "Inter", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+
+  --radius-xl: 22px;
+  --radius: 16px;
+  --radius-sm: 10px;
+  --radius-pill: 980px;
+
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-hover: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.72);
+
+  --nav-h: 54px;
+}
+
+/* Optional Crisp Pure White Theme (Zero muddy gray!) */
+[data-theme="light"] {
+  --bg: #ffffff;
+  --nav-bg: rgba(255, 255, 255, 0.84);
+  --surface: #ffffff;
+  --surface-2: #fafafa;
+  --surface-hover: #f7f7f9;
+  --surface-pill: #f2f2f5;
+  --surface-inset: #f6f6f8;
+
+  --border: rgba(0, 0, 0, 0.09);
+  --border-soft: rgba(0, 0, 0, 0.06);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --top-highlight: none;
+
+  --ink: #0a0a0a;
+  --ink-2: #666666;
+  --ink-3: #8e8e93;
+
+  --blue: #0071e3;
+  --blue-hover: #0077ed;
+  --blue-bg: rgba(0, 113, 227, 0.10);
+  --blue-bd: rgba(0, 113, 227, 0.24);
+
+  --pos: #159947;
+  --pos-solid: #1aa050;
+  --pos-bg: rgba(21, 153, 71, 0.10);
+  --pos-bd: rgba(21, 153, 71, 0.22);
+
+  --neg: #d93025;
+  --neg-solid: #e03429;
+  --neg-bg: rgba(217, 48, 37, 0.09);
+  --neg-bd: rgba(217, 48, 37, 0.20);
+
+  --warn: #b4690e;
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-bd: rgba(245, 158, 11, 0.25);
+
+  --btn-sec-bg: rgba(0, 0, 0, 0.055);
+  --btn-sec-hover: rgba(0, 0, 0, 0.10);
+  --seg-active-bg: #ffffff;
+  --rail-bg: #ececf0;
+  --dot-ring: #ffffff;
+  --tip-bg: rgba(255, 255, 255, 0.96);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.06);
+  --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.10);
+  --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.12);
 }

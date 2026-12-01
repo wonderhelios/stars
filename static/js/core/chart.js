@@ -49,10 +49,16 @@ export function renderLineChart(container, points, opts = {}) {
     const xOf = (ts) => padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
     const yOf = (v) => padT + (1 - (v - minV) / (maxV - minV)) * plotH;
 
+    const isLight = document.documentElement.dataset.theme === "light";
     const firstVal = data[0].val;
     const lastVal = data[data.length - 1].val;
-    const posCol = opts.posColor || "#10d884";
-    const negCol = opts.negColor || "#ff646a";
+    const posCol = opts.posColor || (isLight ? "#159947" : "#30d158");
+    const negCol = opts.negColor || (isLight ? "#d93025" : "#ff453a");
+    const gridStroke = isLight ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.065)";
+    const zeroStroke = isLight ? "rgba(0,0,0,0.22)" : "rgba(255,255,255,0.22)";
+    const crossStroke = isLight ? "rgba(0,0,0,0.24)" : "rgba(255,255,255,0.28)";
+    const tickFill = isLight ? "#86868b" : "#6e6e73";
+    const dotStroke = isLight ? "#ffffff" : "#111113";
     const fixedCol = opts.color || null;
     const endCol = fixedCol || (hasZero ? (lastVal >= opts.zeroLine ? posCol : negCol) : (lastVal >= firstVal ? posCol : negCol));
 
@@ -121,14 +127,14 @@ export function renderLineChart(container, points, opts = {}) {
       const frac = i / gridTicks;
       const v = maxV - frac * (maxV - minV);
       const y = padT + frac * plotH;
-      gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.08)" stroke-width="1"/>`;
-      gridSvg += `<text x="${(padL + plotW + 8).toFixed(1)}" y="${(y + 3.5).toFixed(1)}" fill="#64748b" font-family="var(--font-mono)" font-size="10.5">${fmtY(v)}</text>`;
+      gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${y.toFixed(1)}" stroke="${gridStroke}" stroke-width="1"/>`;
+      gridSvg += `<text x="${(padL + plotW + 8).toFixed(1)}" y="${(y + 3.5).toFixed(1)}" fill="${tickFill}" font-family="var(--font-mono)" font-size="10.5">${fmtY(v)}</text>`;
     }
 
     // Zero baseline
     let zeroSvg = "";
     if (hasZero && opts.zeroLine >= minV && opts.zeroLine <= maxV) {
-      zeroSvg = `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${baseY.toFixed(1)}" stroke="rgba(148,163,184,0.32)" stroke-dasharray="4 4" stroke-width="1"/>`;
+      zeroSvg = `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${baseY.toFixed(1)}" stroke="${zeroStroke}" stroke-dasharray="4 4" stroke-width="1"/>`;
     }
 
     // X ticks
@@ -138,7 +144,7 @@ export function renderLineChart(container, points, opts = {}) {
       const ts = minTs + (i / xTicks) * (maxTs - minTs);
       const x = xOf(ts);
       const anchor = i === 0 ? "start" : i === xTicks ? "end" : "middle";
-      xSvg += `<text x="${x.toFixed(1)}" y="${(h - 8).toFixed(1)}" text-anchor="${anchor}" fill="#64748b" font-family="var(--font-mono)" font-size="10.5">${fmtBj(ts)}</text>`;
+      xSvg += `<text x="${x.toFixed(1)}" y="${(h - 8).toFixed(1)}" text-anchor="${anchor}" fill="${tickFill}" font-family="var(--font-mono)" font-size="10.5">${fmtBj(ts)}</text>`;
     }
 
     const lastX = xOf(data[data.length - 1].ts);
@@ -151,12 +157,12 @@ export function renderLineChart(container, points, opts = {}) {
         ${zeroSvg}
         ${secSvg}
         <path d="${areaD}" fill="${fillRef}"/>
-        <path d="${lineD}" fill="none" stroke="${strokeRef}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-        <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="6" fill="${endCol}" fill-opacity="0.22"/>
-        <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.2" fill="${endCol}" stroke="#0d1320" stroke-width="1.5"/>
+        <path d="${lineD}" fill="none" stroke="${strokeRef}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="6" fill="${endCol}" fill-opacity="0.18"/>
+        <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.4" fill="${endCol}" stroke="${dotStroke}" stroke-width="1.8"/>
         ${xSvg}
-        <line class="ch-x" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="rgba(226,232,240,0.28)" stroke-dasharray="3 3" stroke-width="1" style="display:none"/>
-        <circle class="ch-dot" cx="0" cy="0" r="4.2" fill="${endCol}" stroke="#0a0e16" stroke-width="2" style="display:none"/>
+        <line class="ch-x" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="${crossStroke}" stroke-dasharray="3 3" stroke-width="1" style="display:none"/>
+        <circle class="ch-dot" cx="0" cy="0" r="4.5" fill="${endCol}" stroke="${dotStroke}" stroke-width="2" style="display:none"/>
         <rect class="ch-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair"/>
       </svg>
       <div class="chart-tip" hidden></div>

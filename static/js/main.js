@@ -25,6 +25,22 @@ document.querySelectorAll("#pm-top-tabs [data-tab], #pm-mobile-nav [data-tab]").
   btn.addEventListener("click", () => setTab(btn.dataset.tab));
 });
 
+// Theme toggle: default Apple Pro OLED Black (#000000), optional Crisp Pure White (#FFFFFF)
+const savedTheme = localStorage.getItem("stars_theme") || "dark";
+if (savedTheme === "light") document.documentElement.dataset.theme = "light";
+
+document.getElementById("btn-theme")?.addEventListener("click", () => {
+  const isLight = document.documentElement.dataset.theme === "light";
+  if (isLight) {
+    delete document.documentElement.dataset.theme;
+    localStorage.setItem("stars_theme", "dark");
+  } else {
+    document.documentElement.dataset.theme = "light";
+    localStorage.setItem("stars_theme", "light");
+  }
+  app.refresh().catch(() => {});
+});
+
 document.getElementById("btn-refresh")?.addEventListener("click", async () => {
   try {
     await app.refresh();
