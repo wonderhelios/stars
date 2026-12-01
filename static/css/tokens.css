@@ -1,50 +1,47 @@
-/* Polymarket Luminous Dark-Glass Design Tokens */
+/* Authentic Polymarket Dark-Slate Design Tokens — Clean, Flat, Crisp 1px Borders */
 :root {
-  --bg: #0c131d;
-  --bg-glass: linear-gradient(160deg, rgba(28, 43, 64, 0.72) 0%, rgba(18, 29, 43, 0.58) 100%);
-  --bg-glass-hover: linear-gradient(160deg, rgba(35, 54, 80, 0.80) 0%, rgba(22, 36, 54, 0.68) 100%);
-  --bg-glass-inset: rgba(11, 18, 28, 0.52);
-  --bg-input: rgba(10, 16, 26, 0.68);
+  --bg: #15202b;
+  --surface: #1d2b39;
+  --surface-2: #243545;
+  --surface-hover: #27394b;
+  --surface-inset: #17232f;
 
-  --border: rgba(148, 188, 235, 0.14);
-  --border-soft: rgba(148, 188, 235, 0.08);
-  --border-hi: rgba(96, 165, 250, 0.34);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --border: #2c3e50;
+  --border-soft: #233343;
+  --border-strong: #3a5066;
 
-  --ink: #f8fafc;
-  --ink-2: #a5b8cf;
-  --ink-3: #6c84a1;
+  --ink: #ffffff;
+  --ink-2: #9ab0c4;
+  --ink-3: #667c92;
 
-  /* Polymarket luminous accents */
-  --blue: #2e7cf6;
-  --blue-grad: linear-gradient(135deg, #3b8bff 0%, #2468eb 100%);
-  --blue-grad-hover: linear-gradient(135deg, #5298ff 0%, #2e7cf6 100%);
-  --blue-bg: rgba(46, 124, 246, 0.16);
-  --blue-bd: rgba(96, 165, 250, 0.38);
+  /* Polymarket signature accents */
+  --blue: #2e86ff;
+  --blue-hover: #1b73ee;
+  --blue-bg: rgba(46, 134, 255, 0.14);
+  --blue-bd: rgba(46, 134, 255, 0.35);
 
-  --pos: #22c55e;
-  --pos-bright: #4ade80;
-  --pos-grad: linear-gradient(135deg, #22c55e 0%, #10b981 100%);
-  --pos-bg: rgba(34, 197, 94, 0.15);
-  --pos-bd: rgba(74, 222, 128, 0.34);
+  /* Polymarket Yes (Green) & No (Red) */
+  --pos: #10d884;
+  --pos-solid: #00b86b;
+  --pos-bg: rgba(16, 216, 132, 0.13);
+  --pos-bd: rgba(16, 216, 132, 0.32);
 
-  --neg: #ef4444;
-  --neg-bright: #fb7185;
-  --neg-grad: linear-gradient(135deg, #f43f5e 0%, #dc2626 100%);
-  --neg-bg: rgba(244, 63, 94, 0.15);
-  --neg-bd: rgba(251, 113, 133, 0.34);
+  --neg: #ff646a;
+  --neg-solid: #e5484d;
+  --neg-bg: rgba(255, 100, 106, 0.13);
+  --neg-bd: rgba(255, 100, 106, 0.32);
 
-  --warn: #f59e0b;
-  --warn-bg: rgba(245, 158, 11, 0.15);
-  --warn-bd: rgba(251, 191, 36, 0.34);
+  --warn: #f5b942;
+  --warn-bg: rgba(245, 185, 66, 0.13);
+  --warn-bd: rgba(245, 185, 66, 0.32);
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 
-  --radius: 14px;
-  --radius-sm: 9px;
+  --radius: 12px;
+  --radius-sm: 8px;
   --radius-pill: 999px;
-  --shadow: 0 12px 34px rgba(3, 8, 18, 0.42);
-  --shadow-blue: 0 6px 20px rgba(46, 124, 246, 0.34);
-  --nav-h: 62px;
+  --shadow-sm: 0 2px 8px rgba(7, 13, 20, 0.22);
+  --shadow-lg: 0 12px 32px rgba(7, 13, 20, 0.42);
+  --nav-h: 58px;
 }

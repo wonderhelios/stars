@@ -72,6 +72,7 @@ pub(super) struct LimitOcoConfigBody {
     sleeve_b_max_pos: Option<usize>,
     sleeve_b_max_same_side: Option<usize>,
     max_sl_pct: Option<f64>,
+    b_max_sl_pct: Option<f64>,
     cooldown_hours: Option<i64>,
     daily_loss_limit_r: Option<f64>,
     b_pend_runaway_frac: Option<f64>,
@@ -124,6 +125,7 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.sleeve_b_max_pos { cfg.sleeve_b_max_pos = v; }
     if let Some(v) = body.sleeve_b_max_same_side { cfg.sleeve_b_max_same_side = v; }
     if let Some(v) = body.max_sl_pct { cfg.max_sl_pct = v; }
+    if let Some(v) = body.b_max_sl_pct { cfg.b_max_sl_pct = v; }
     if let Some(v) = body.cooldown_hours { cfg.cooldown_hours = v; }
     if let Some(v) = body.daily_loss_limit_r { cfg.daily_loss_limit_r = v; }
     if let Some(v) = body.b_pend_runaway_frac { cfg.b_pend_runaway_frac = v; }

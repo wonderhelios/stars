@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Stars · Limit-OCO V2.1</title>
+  <title>Stars · Limit-OCO V2.2</title>
   <link rel="stylesheet" href="/css/tokens.css" />
   <link rel="stylesheet" href="/css/base.css" />
   <link rel="stylesheet" href="/css/components.css" />
@@ -13,26 +13,28 @@
     <header class="pm-nav">
       <div class="pm-nav-inner">
         <div class="pm-nav-left">
-          <div class="pm-brand">
+          <a class="pm-brand" href="#board" id="pm-brand-home">
             <span class="pm-logo" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/><polyline points="12 22 12 15.5"/><polyline points="22 8.5 12 15.5 2 8.5"/></svg>
             </span>
             <span class="pm-brand-name">Stars</span>
-            <span class="pm-brand-tag">V2.1</span>
-          </div>
-          <span class="pm-mode-badge" id="nav-mode-badge">影子模拟</span>
+            <span class="pm-brand-ver">V2.2</span>
+          </a>
+
+          <nav class="pm-tabs" id="pm-top-tabs" aria-label="主导航">
+            <button type="button" class="pm-tab active" data-tab="board">资产总览</button>
+            <button type="button" class="pm-tab" data-tab="markets">监控市场</button>
+            <button type="button" class="pm-tab" data-tab="settings">策略配置</button>
+          </nav>
         </div>
 
-        <nav class="pm-tabs" id="pm-top-tabs" aria-label="主导航">
-          <button type="button" class="pm-tab active" data-tab="board">策略看板</button>
-          <button type="button" class="pm-tab" data-tab="activity">成交与日志</button>
-          <button type="button" class="pm-tab" data-tab="settings">实盘与参数</button>
-        </nav>
-
         <div class="pm-nav-right">
-          <span class="pm-fresh" id="nav-freshness" title="后端最近一次从币安同步行情/账户的时间"><span class="dot"></span><span id="nav-fresh-txt">—</span></span>
+          <span class="pm-mode-badge" id="nav-mode-badge">影子模拟</span>
+          <span class="pm-fresh" id="nav-freshness" title="后端最近一次从币安同步行情与账户的时间"><span class="dot"></span><span id="nav-fresh-txt">—</span></span>
           <span class="pm-countdown" id="nav-countdown" title="距离下根整点 1h K线收盘">—</span>
-          <button type="button" class="pm-btn ghost sm" id="btn-refresh">刷新</button>
+          <button type="button" class="pm-icon-btn" id="btn-refresh" title="立即刷新数据" aria-label="立即刷新">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
           <button type="button" class="pm-btn primary sm" id="btn-toggle-run">启动</button>
         </div>
       </div>
@@ -41,7 +43,7 @@
     <main class="pm-main" id="app-view"></main>
 
     <footer class="pm-footer">
-      <span>Binance USD-M · Limit-OCO V2.1</span>
+      <span>Stars · Binance USD-M Futures · Limit-OCO V2.2</span>
       <span id="foot-updated">—</span>
     </footer>
   </div>
@@ -49,15 +51,15 @@
   <nav class="pm-mobile-nav" id="pm-mobile-nav" aria-label="移动端导航">
     <button type="button" class="pm-mob-item active" data-tab="board">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
-      <span>看板</span>
+      <span>总览</span>
     </button>
-    <button type="button" class="pm-mob-item" data-tab="activity">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-      <span>成交</span>
+    <button type="button" class="pm-mob-item" data-tab="markets">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      <span>市场</span>
     </button>
     <button type="button" class="pm-mob-item" data-tab="settings">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
-      <span>设置</span>
+      <span>配置</span>
     </button>
   </nav>
 

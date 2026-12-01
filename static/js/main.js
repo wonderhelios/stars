@@ -70,8 +70,13 @@ authInput?.addEventListener("keydown", (e) => {
   if (e.key === "Enter") submitAuth();
 });
 
+document.getElementById("pm-brand-home")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  setTab("board");
+});
+
 // Initialize
-const initTab = ["board", "activity", "settings"].includes(location.hash.replace(/^#/, ""))
+const initTab = ["board", "markets", "settings"].includes(location.hash.replace(/^#/, ""))
   ? location.hash.replace(/^#/, "")
   : "board";
 syncTabButtons(initTab);

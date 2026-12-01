@@ -51,8 +51,8 @@ export function renderLineChart(container, points, opts = {}) {
 
     const firstVal = data[0].val;
     const lastVal = data[data.length - 1].val;
-    const posCol = opts.posColor || "#22c55e";
-    const negCol = opts.negColor || "#ef4444";
+    const posCol = opts.posColor || "#10d884";
+    const negCol = opts.negColor || "#ff646a";
     const fixedCol = opts.color || null;
     const endCol = fixedCol || (hasZero ? (lastVal >= opts.zeroLine ? posCol : negCol) : (lastVal >= firstVal ? posCol : negCol));
 
