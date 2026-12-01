@@ -344,6 +344,51 @@ async fn reconcile_live(
         state.positions.insert(sym, pos);
     }
 
+    // 3. Defense-in-depth: cancel any remaining resting live pending orders if total/sleeve/same-side slots are now full
+    let rem_pend_syms: Vec<String> = state.pending.keys().cloned().collect();
+    for sym in rem_pend_syms {
+        let Some(pend) = state.pending.remove(&sym) else {
+            continue;
+        };
+        let slv_pos_n = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
+        let slv_same_n = state
+            .positions
+            .values()
+            .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
+            .count();
+        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
+            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+        } else {
+            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+        };
+        let slots_full = state.positions.len() >= state.config.max_total_positions
+            || slv_pos_n >= slv_max
+            || slv_same_n >= slv_ss_max;
+        if slots_full {
+            if let Some(oid) = pend.exchange_order_id {
+                let _ = binance.cancel_order(&sym, oid).await;
+            }
+            state.log_event(
+                ts_ms,
+                "INFO",
+                &sym,
+                &pend.sleeve,
+                format!(
+                    "[{}] {} 实盘槽位已满（总 {}/{} · 策略{} {}/{}），自动撤销多余挂单",
+                    pend.sleeve,
+                    sym,
+                    state.positions.len(),
+                    state.config.max_total_positions,
+                    pend.sleeve,
+                    slv_pos_n,
+                    slv_max
+                ),
+            );
+            continue;
+        }
+        state.pending.insert(sym, pend);
+    }
+
     // Recompute derived stats using real Binance equity
     state.recompute_stats(mark_prices, ts_ms, false);
     state.equity = live_eq;
@@ -388,7 +433,8 @@ async fn submit_live_signals(
     if equity <= 0.0 {
         return;
     }
-    let mut gross_notional = state.gross_notional;
+    let pend_notional: f64 = state.pending.values().map(|p| p.order_qty * p.limit_px).sum();
+    let mut gross_notional = state.gross_notional + pend_notional;
     let target_lev = (state.config.max_pos_lev.ceil() as u32).clamp(2, 10);
 
     for sig in signals {
@@ -396,14 +442,30 @@ async fn submit_live_signals(
         if state.positions.contains_key(&sym) || state.pending.contains_key(&sym) {
             continue;
         }
-        let slv_pos_n = state.positions.values().filter(|p| p.sleeve == sig.sleeve).count();
-        let slv_same_n = state.positions.values().filter(|p| p.sleeve == sig.sleeve && p.side == sig.side).count();
+        // In live mode, count BOTH open positions and resting GTX pending orders toward slot caps
+        // so concurrent fills on the exchange can never exceed sleeve/total limits.
+        let total_committed = state.positions.len() + state.pending.len();
+        let slv_committed = state.positions.values().filter(|p| p.sleeve == sig.sleeve).count()
+            + state.pending.values().filter(|p| p.sleeve == sig.sleeve).count();
+        let slv_same_committed = state
+            .positions
+            .values()
+            .filter(|p| p.sleeve == sig.sleeve && p.side == sig.side)
+            .count()
+            + state
+                .pending
+                .values()
+                .filter(|p| p.sleeve == sig.sleeve && p.side == sig.side)
+                .count();
         let (slv_max, slv_ss_max) = if sig.sleeve == "A" {
             (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
         } else {
             (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
         };
-        if state.positions.len() >= state.config.max_total_positions || slv_pos_n >= slv_max || slv_same_n >= slv_ss_max {
+        if total_committed >= state.config.max_total_positions
+            || slv_committed >= slv_max
+            || slv_same_committed >= slv_ss_max
+        {
             continue;
         }
 
