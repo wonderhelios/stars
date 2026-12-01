@@ -227,22 +227,57 @@ impl LimitOcoState {
         }
 
         if record_history {
-            let pt = (ts_ms, (equity * 100.0).round() / 100.0, (self.gross_leverage * 1000.0).round() / 1000.0);
-            if let Some(last) = self.history.last_mut() {
-                if (last.0 - ts_ms).abs() < 55 * 60_000 {
-                    *last = pt;
-                } else {
-                    self.history.push(pt);
-                }
+            self.record_history_point(ts_ms, equity, self.gross_leverage);
+        }
+        equity
+    }
+
+    /// Record an equity/leverage point at 5-minute resolution (updating the latest bucket in place
+    /// so the curve tail stays live without bloating state). Automatically compacts points older
+    /// than 48h to 1h spacing once history grows large.
+    pub fn record_history_point(&mut self, ts_ms: i64, equity: f64, gross_lev: f64) {
+        if !equity.is_finite() || equity <= 0.0 {
+            return;
+        }
+        const BUCKET_MS: i64 = 5 * 60_000;
+        let pt = (
+            ts_ms,
+            (equity * 100.0).round() / 100.0,
+            (gross_lev * 1000.0).round() / 1000.0,
+        );
+        if let Some(last) = self.history.last_mut() {
+            if ts_ms < last.0 {
+                return;
+            }
+            if ts_ms - last.0 < BUCKET_MS {
+                *last = pt;
             } else {
                 self.history.push(pt);
             }
-            if self.history.len() > 4000 {
-                let drain = self.history.len() - 4000;
-                self.history.drain(0..drain);
-            }
+        } else {
+            self.history.push(pt);
         }
-        equity
+
+        if self.history.len() > 2500 {
+            let cutoff = ts_ms - 48 * HOUR_MS;
+            let mut compacted: Vec<(i64, f64, f64)> = Vec::with_capacity(self.history.len());
+            for &item in &self.history {
+                if item.0 < cutoff {
+                    if let Some(prev) = compacted.last_mut() {
+                        if item.0 - prev.0 < 55 * 60_000 {
+                            *prev = item;
+                            continue;
+                        }
+                    }
+                }
+                compacted.push(item);
+            }
+            if compacted.len() > 4000 {
+                let drain = compacted.len() - 4000;
+                compacted.drain(0..drain);
+            }
+            self.history = compacted;
+        }
     }
 
     pub(super) fn pending_runaway_px(&self, pend: &PendingOrder) -> (f64, f64) {
@@ -1074,7 +1109,7 @@ impl LimitOcoState {
             self.pending.insert(sym, pend);
         }
 
-        self.recompute_stats(mark_prices, ts_ms, false);
+        self.recompute_stats(mark_prices, ts_ms, true);
     }
 }
 

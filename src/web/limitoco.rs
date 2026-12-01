@@ -40,6 +40,7 @@ pub(super) async fn limitoco_status(State(state): State<AppState>) -> Response {
         };
         if let Some((m_ts, marks)) = marks_opt {
             snap.recompute_stats(&marks, m_ts, false);
+            snap.record_history_point(m_ts, snap.equity, snap.gross_leverage);
             snap.last_update = snap.last_update.max(m_ts);
         }
     }

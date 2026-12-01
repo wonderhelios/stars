@@ -396,17 +396,9 @@ async fn reconcile_live(
     }
     state.gross_leverage = if live_eq > 0.0 { state.gross_notional / live_eq } else { 0.0 };
 
-    if record_history && live_eq > 0.0 {
-        let pt = (ts_ms, (live_eq * 100.0).round() / 100.0, (state.gross_leverage * 1000.0).round() / 1000.0);
-        if let Some(last) = state.history.last_mut() {
-            if (last.0 - ts_ms).abs() < 55 * 60_000 {
-                *last = pt;
-            } else {
-                state.history.push(pt);
-            }
-        } else {
-            state.history.push(pt);
-        }
+    let _ = record_history;
+    if live_eq > 0.0 {
+        state.record_history_point(ts_ms, live_eq, state.gross_leverage);
     }
     Ok(())
 }

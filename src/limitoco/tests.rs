@@ -631,4 +631,26 @@ mod tests {
         canceled.sort();
         assert_eq!(canceled, vec!["P1".to_string(), "P2".to_string(), "P3".to_string()]);
     }
+
+    #[test]
+    fn history_curve_records_at_5min_resolution_and_updates_live_tip() {
+        let t0 = 1_735_689_600_000i64;
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), t0);
+        assert_eq!(st.history.len(), 1);
+
+        // Within 5 min -> updates live tail in place
+        st.record_history_point(t0 + 2 * 60_000, 10_120.5, 0.5);
+        assert_eq!(st.history.len(), 1);
+        assert!((st.history[0].1 - 10_120.5).abs() < 1e-6);
+
+        // >= 5 min later -> appends new bucket point
+        st.record_history_point(t0 + 7 * 60_000, 10_250.0, 0.6);
+        assert_eq!(st.history.len(), 2);
+        assert!((st.history[1].1 - 10_250.0).abs() < 1e-6);
+
+        // 10s later -> updates latest bucket tip in place
+        st.record_history_point(t0 + 7 * 60_000 + 10_000, 10_275.25, 0.61);
+        assert_eq!(st.history.len(), 2);
+        assert!((st.history[1].1 - 10_275.25).abs() < 1e-6);
+    }
 }
