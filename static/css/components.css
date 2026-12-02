@@ -332,7 +332,7 @@
 /* Spacious Apple-style Position Rows */
 .ap-pos-head {
   display: grid;
-  grid-template-columns: minmax(190px, 1.35fr) minmax(125px, 0.9fr) minmax(190px, 1.4fr) minmax(110px, 0.8fr) minmax(120px, 0.85fr);
+  grid-template-columns: minmax(190px, 1.3fr) minmax(120px, 0.85fr) minmax(225px, 1.55fr) minmax(108px, 0.78fr) minmax(120px, 0.85fr);
   gap: 14px;
   padding: 11px 26px;
   border-bottom: 1px solid var(--border-soft);
@@ -344,7 +344,7 @@
 
 .ap-pos-row {
   display: grid;
-  grid-template-columns: minmax(190px, 1.35fr) minmax(125px, 0.9fr) minmax(190px, 1.4fr) minmax(110px, 0.8fr) minmax(120px, 0.85fr);
+  grid-template-columns: minmax(190px, 1.3fr) minmax(120px, 0.85fr) minmax(225px, 1.55fr) minmax(108px, 0.78fr) minmax(120px, 0.85fr);
   gap: 14px;
   align-items: center;
   padding: 18px 26px;
@@ -441,9 +441,30 @@
 .ap-oco-bounds {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1.35;
+}
+.ap-oco-end {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ap-oco-end.right {
+  align-items: flex-end;
+  text-align: right;
+}
+.ap-oco-px {
+  color: var(--ink-3);
+}
+.ap-oco-pnl {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ap-oco-pnl .r-tag {
+  font-weight: 500;
+  opacity: 0.78;
 }
 
 .ap-size-cell {
@@ -534,9 +555,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   padding: 12px 26px;
   border-bottom: 1px solid var(--border-soft);
 }
+.ap-cost-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+}
+.ap-cost-summary .sep { color: var(--ink-3); }
 
 /* ===== Markets Page (Apple Bento Tiles) ===== */
 .ap-page-head {

@@ -29,6 +29,24 @@ impl LimitOcoState {
         let r_mult = net_pnl / risk_usd;
         self.realized_pnl += net_pnl;
 
+        let expected_exit_px = match reason {
+            "SL" | "FILL_BAR_SL" if pos.sl_px > 0.0 => pos.sl_px,
+            "TP" if pos.tp_px > 0.0 => pos.tp_px,
+            _ => exit_px,
+        };
+        let slip_per_unit = if pos.side == 1 {
+            exit_px - expected_exit_px
+        } else {
+            expected_exit_px - exit_px
+        };
+        let slippage_usd = pos.qty * slip_per_unit;
+        let slippage_bps = if expected_exit_px > 0.0 {
+            slip_per_unit / expected_exit_px * 10_000.0
+        } else {
+            0.0
+        };
+        self.total_slippage_usd += slippage_usd;
+
         self.trades.push(ClosedTrade {
             sleeve: pos.sleeve.clone(),
             symbol: pos.symbol.clone(),
@@ -49,6 +67,9 @@ impl LimitOcoState {
             r_mult,
             fee_usd: total_fee,
             funding_usd: pos.funding_usd,
+            expected_exit_px,
+            slippage_usd,
+            slippage_bps,
             reason: reason.into(),
         });
         if self.trades.len() > 500 {
@@ -82,14 +103,19 @@ impl LimitOcoState {
         }
 
         let side_cn = if pos.side == 1 { "做多" } else { "做空" };
+        let slip_note = if slippage_usd.abs() >= 0.10 {
+            format!(" · 滑点 {:+.2} USDT ({:+.0}bp)", slippage_usd, slippage_bps)
+        } else {
+            String::new()
+        };
         self.log_event(
             ts_ms,
             reason,
             &pos.symbol,
             &pos.sleeve,
             format!(
-                "[{}] {} {} {} 平仓 @ {:.6} · {:+.2} USDT ({:+.2}R)",
-                pos.sleeve, pos.symbol, side_cn, reason, exit_px, net_pnl, r_mult
+                "[{}] {} {} {} 平仓 @ {:.6} · {:+.2} USDT ({:+.2}R){}",
+                pos.sleeve, pos.symbol, side_cn, reason, exit_px, net_pnl, r_mult, slip_note
             ),
         );
     }

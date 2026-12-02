@@ -126,7 +126,39 @@ export function createLimitOcoView() {
     else renderSettings();
   }
 
+  function calcTradeSlippage(t) {
+    const qty = Number(t.qty) || 0;
+    const exitPx = Number(t.exit_px) || 0;
+    const expPx = Number(t.expected_exit_px) || 0;
+    if (expPx > 0) {
+      return {
+        usd: Number(t.slippage_usd) || 0,
+        bps: Number(t.slippage_bps) || 0,
+        tracked: true,
+      };
+    }
+    // Fallback for historical trades recorded before explicit slippage fields existed
+    const refPx = (t.reason === "SL" || t.reason === "FILL_BAR_SL")
+      ? (Number(t.sl_px) || 0)
+      : t.reason === "TP"
+        ? (Number(t.tp_px) || 0)
+        : 0;
+    if (refPx > 0 && qty > 0 && exitPx > 0) {
+      const diff = t.side === 1 ? exitPx - refPx : refPx - exitPx;
+      return {
+        usd: qty * diff,
+        bps: (diff / refPx) * 10000,
+        tracked: true,
+      };
+    }
+    return { usd: 0, bps: 0, tracked: false };
+  }
+
   function renderSubPanel(posList, pendList, allTrades, eventsAll) {
+    const cfg = data?.config || {};
+    const takerFeeRate = (Number(cfg.taker_fee_bps) || 5.0) / 10000;
+    const makerFeeRate = (Number(cfg.maker_fee_bps) || 2.0) / 10000;
+
     if (subTab === "positions") {
       if (!posList.length) {
         return `<div class="empty">当前空仓，等待下一个整点收盘信号。</div>`;
@@ -136,7 +168,7 @@ export function createLimitOcoView() {
           <div class="ap-pos-head">
             <span>市场与方向</span>
             <span>现价 / 开仓</span>
-            <span>OCO 区间 (SL — TP)</span>
+            <span>OCO 区间 (SL — TP · 触发预估净盈亏)</span>
             <span>仓位与持仓</span>
             <span class="r">未实现盈亏</span>
           </div>
@@ -149,6 +181,21 @@ export function createLimitOcoView() {
             const fillW = Math.abs(prog) * 0.5;
             const barCol = prog >= 0 ? "var(--pos)" : "var(--neg)";
             const ocoTag = p.is_live ? (p.sl_order_id ? "OCO 已保护" : "止损补挂中") : "影子 OCO";
+
+            const qty = Number(p.qty) || 0;
+            const entryPx = Number(p.entry_px) || 0;
+            const slPx = Number(p.sl_px) || 0;
+            const tpPx = Number(p.tp_px) || 0;
+            const baseFee = Number(p.fee_usd) || 0;
+            const baseFund = Number(p.funding_usd) || 0;
+            const riskBase = Math.max(Number(p.risk_usd) || 0, 1e-9);
+            const slGross = qty * (p.side === 1 ? slPx - entryPx : entryPx - slPx);
+            const tpGross = qty * (p.side === 1 ? tpPx - entryPx : entryPx - tpPx);
+            const slNet = slGross - baseFee - qty * slPx * takerFeeRate + baseFund;
+            const tpNet = tpGross - baseFee - qty * tpPx * makerFeeRate + baseFund;
+            const slR = slNet / riskBase;
+            const tpR = tpNet / riskBase;
+
             return `
               <div class="ap-pos-row">
                 <div class="ap-coin-cell">
@@ -174,8 +221,14 @@ export function createLimitOcoView() {
                     <div class="ap-oco-dot" style="left:${marker.toFixed(1)}%;background:${barCol}"></div>
                   </div>
                   <div class="ap-oco-bounds">
-                    <span class="neg">SL ${fmtPx(p.sl_px)}</span>
-                    <span class="pos">TP ${fmtPx(p.tp_px)}</span>
+                    <div class="ap-oco-end">
+                      <span class="ap-oco-px">SL ${fmtPx(p.sl_px)}</span>
+                      <span class="ap-oco-pnl neg">${fmtSignedUsd(slNet, 0)} <span class="r-tag">(${slR >= 0 ? "+" : ""}${fmtNum(slR, 2)}R)</span></span>
+                    </div>
+                    <div class="ap-oco-end right">
+                      <span class="ap-oco-px">TP ${fmtPx(p.tp_px)}</span>
+                      <span class="ap-oco-pnl pos">${fmtSignedUsd(tpNet, 0)} <span class="r-tag">(${tpR >= 0 ? "+" : ""}${fmtNum(tpR, 2)}R)</span></span>
+                    </div>
                   </div>
                 </div>
 
@@ -202,19 +255,30 @@ export function createLimitOcoView() {
       return `
         <div class="table-wrap">
           <table class="tbl">
-            <thead><tr><th>标的</th><th>方向</th><th class="num">挂单价</th><th class="num">现价</th><th class="num">距成交</th><th class="num">SL / TP</th><th>时效</th></tr></thead>
+            <thead><tr><th>标的</th><th>方向</th><th class="num">挂单价</th><th class="num">现价</th><th class="num">距成交</th><th class="num">SL / TP (预估盈亏)</th><th>时效</th></tr></thead>
             <tbody>
-              ${pendList.map((o) => `
-                <tr>
-                  <td><span class="pill ${o.sleeve === "A" ? "warn" : "blue"}">${esc(o.sleeve)}</span> <b>${esc(o.symbol.replace("USDT", ""))}</b></td>
-                  <td><span class="pill ${o.side === 1 ? "pos" : "neg"}">${o.side === 1 ? "做多" : "做空"}</span></td>
-                  <td class="num info">${fmtPx(o.limit_px)}</td>
-                  <td class="num">${fmtPx(o.mark_px)}</td>
-                  <td class="num warn">${fmtPct(o.dist_to_fill_pct, 2)}</td>
-                  <td class="num"><span class="neg">${fmtPx(o.sl_px)}</span> / <span class="pos">${fmtPx(o.tp_px)}</span></td>
-                  <td class="mono muted">${o.age_hours}h/${o.expire_hours}h</td>
-                </tr>
-              `).join("")}
+              ${pendList.map((o) => {
+                const oQty = Number(o.order_qty) || 0;
+                let estHtml = "";
+                if (oQty > 0) {
+                  const slEst = oQty * (o.side === 1 ? o.sl_px - o.limit_px : o.limit_px - o.sl_px)
+                    - oQty * o.limit_px * makerFeeRate - oQty * o.sl_px * takerFeeRate;
+                  const tpEst = oQty * (o.side === 1 ? o.tp_px - o.limit_px : o.limit_px - o.tp_px)
+                    - oQty * o.limit_px * makerFeeRate - oQty * o.tp_px * makerFeeRate;
+                  estHtml = `<div style="font-size:11px;margin-top:2px"><span class="neg">${fmtSignedUsd(slEst, 0)}</span> / <span class="pos">${fmtSignedUsd(tpEst, 0)}</span></div>`;
+                }
+                return `
+                  <tr>
+                    <td><span class="pill ${o.sleeve === "A" ? "warn" : "blue"}">${esc(o.sleeve)}</span> <b>${esc(o.symbol.replace("USDT", ""))}</b></td>
+                    <td><span class="pill ${o.side === 1 ? "pos" : "neg"}">${o.side === 1 ? "做多" : "做空"}</span></td>
+                    <td class="num info">${fmtPx(o.limit_px)}</td>
+                    <td class="num">${fmtPx(o.mark_px)}</td>
+                    <td class="num warn">${fmtPct(o.dist_to_fill_pct, 2)}</td>
+                    <td class="num"><div><span class="neg">${fmtPx(o.sl_px)}</span> / <span class="pos">${fmtPx(o.tp_px)}</span></div>${estHtml}</td>
+                    <td class="mono muted">${o.age_hours}h/${o.expire_hours}h</td>
+                  </tr>
+                `;
+              }).join("")}
             </tbody>
           </table>
         </div>
@@ -223,11 +287,24 @@ export function createLimitOcoView() {
 
     if (subTab === "history") {
       const filteredTrades = tradeFilter === "all" ? allTrades : allTrades.filter((t) => t.sleeve === tradeFilter);
+      const sumSlip = filteredTrades.reduce((acc, t) => acc + calcTradeSlippage(t).usd, 0);
+      const sumFees = filteredTrades.reduce((acc, t) => acc + (Number(t.fee_usd) || 0), 0);
+      const sumFund = filteredTrades.reduce((acc, t) => acc + (Number(t.funding_usd) || 0), 0);
       const tradesPage = paginate(filteredTrades, pgTrades, 10);
       pgTrades = tradesPage.page;
       return `
         <div class="ap-filter-bar">
-          <span class="muted" style="font-size:12.5px">共 ${filteredTrades.length} 笔已平仓交易</span>
+          <span class="ap-cost-summary">
+            <span>共 ${filteredTrades.length} 笔</span>
+            ${filteredTrades.length ? `
+              <span class="sep">·</span>
+              <span>滑点 <b class="${Math.abs(sumSlip) < 0.05 ? "" : signCls(sumSlip)}">${fmtSignedUsd(sumSlip, 2)}</b></span>
+              <span class="sep">·</span>
+              <span>手续费 <b class="neg">-${fmtUsd(sumFees, 2)}</b></span>
+              <span class="sep">·</span>
+              <span>资金费 <b class="${Math.abs(sumFund) < 0.01 ? "" : signCls(sumFund)}">${fmtSignedUsd(sumFund, 2)}</b></span>
+            ` : ""}
+          </span>
           <div class="ap-seg" id="lo-trade-filter">
             <button type="button" data-f="all" class="${tradeFilter === "all" ? "active" : ""}">全部</button>
             <button type="button" data-f="A" class="${tradeFilter === "A" ? "active" : ""}">策略 A</button>
@@ -237,20 +314,29 @@ export function createLimitOcoView() {
         ${tradesPage.rows.length ? `
           <div class="table-wrap">
             <table class="tbl">
-              <thead><tr><th>平仓时间</th><th>标的</th><th>方向</th><th>触发</th><th class="num">开仓 → 平仓</th><th class="num">持仓</th><th class="num">R 倍数</th><th class="num">净盈亏</th></tr></thead>
+              <thead><tr><th>平仓时间</th><th>标的</th><th>方向</th><th>触发</th><th class="num">开仓 → 平仓</th><th class="num">滑点</th><th class="num">持仓</th><th class="num">R 倍数</th><th class="num">净盈亏</th></tr></thead>
               <tbody>
-                ${tradesPage.rows.map((t) => `
-                  <tr>
-                    <td class="mono muted">${fmtBj(t.exit_ts)}</td>
-                    <td><span class="pill ${t.sleeve === "A" ? "warn" : "blue"}">${esc(t.sleeve)}</span> <b>${esc(t.symbol.replace("USDT", ""))}</b></td>
-                    <td><span class="pill ${t.side === 1 ? "pos" : "neg"}">${t.side === 1 ? "多" : "空"}</span></td>
-                    <td><span class="pill ${t.reason === "TP" ? "pos" : t.reason === "SL" ? "neg" : ""}">${esc(t.reason)}</span></td>
-                    <td class="num">${fmtPx(t.entry_px)} → ${fmtPx(t.exit_px)}</td>
-                    <td class="num muted">${t.hold_hours}h</td>
-                    <td class="num ${signCls(t.r_mult)}"><b>${t.r_mult >= 0 ? "+" : ""}${fmtNum(t.r_mult, 2)}R</b></td>
-                    <td class="num ${signCls(t.net_pnl)}"><b>${fmtSignedUsd(t.net_pnl)}</b></td>
-                  </tr>
-                `).join("")}
+                ${tradesPage.rows.map((t) => {
+                  const sl = calcTradeSlippage(t);
+                  const slipCell = !sl.tracked
+                    ? `<span class="muted">—</span>`
+                    : (Math.abs(sl.usd) < 0.05 && Math.abs(sl.bps) < 0.5)
+                      ? `<span class="muted">0</span>`
+                      : `<span class="${signCls(sl.usd)}">${fmtSignedUsd(sl.usd, 2)}</span> <span class="muted" style="font-size:11px">(${sl.bps >= 0 ? "+" : ""}${fmtNum(sl.bps, 0)}bp)</span>`;
+                  return `
+                    <tr>
+                      <td class="mono muted">${fmtBj(t.exit_ts)}</td>
+                      <td><span class="pill ${t.sleeve === "A" ? "warn" : "blue"}">${esc(t.sleeve)}</span> <b>${esc(t.symbol.replace("USDT", ""))}</b></td>
+                      <td><span class="pill ${t.side === 1 ? "pos" : "neg"}">${t.side === 1 ? "多" : "空"}</span></td>
+                      <td><span class="pill ${t.reason === "TP" ? "pos" : t.reason === "SL" || t.reason === "FILL_BAR_SL" ? "neg" : ""}">${esc(t.reason)}</span></td>
+                      <td class="num">${fmtPx(t.entry_px)} → ${fmtPx(t.exit_px)}</td>
+                      <td class="num">${slipCell}</td>
+                      <td class="num muted">${t.hold_hours}h</td>
+                      <td class="num ${signCls(t.r_mult)}"><b>${t.r_mult >= 0 ? "+" : ""}${fmtNum(t.r_mult, 2)}R</b></td>
+                      <td class="num ${signCls(t.net_pnl)}"><b>${fmtSignedUsd(t.net_pnl)}</b></td>
+                    </tr>
+                  `;
+                }).join("")}
               </tbody>
             </table>
           </div>

@@ -699,4 +699,69 @@ mod tests {
         assert_eq!(live_target_leverage(8.0), 8);
         assert_eq!(live_target_leverage(12.0), 10);
     }
+
+    #[test]
+    fn closed_trade_records_exit_slippage_usd_and_bps() {
+        let t0 = 1_735_689_600_000i64;
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), t0);
+
+        // 1) Short SL adverse slippage (MONUSDT-like: SL 0.00902, actual fill 0.0096093)
+        let short_pos = OpenPosition {
+            sleeve: "B".into(),
+            symbol: "MONUSDT".into(),
+            asset_class: "crypto".into(),
+            side: -1,
+            entry_ts: t0,
+            last_fund_ts: t0,
+            entry_px: 0.00839,
+            mark_px: 0.0096093,
+            qty: 290_010.0,
+            notional: 290_010.0 * 0.00839,
+            risk_usd: 181.6,
+            sl_px: 0.00902,
+            tp_px: 0.00813,
+            sl_pct: 0.075,
+            tp_pct: 0.031,
+            max_hold_bars: 96,
+            max_hold_hours: 96,
+            hold_bars: 1,
+            hold_hours: 1,
+            fee_usd: 0.49,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "test".into(),
+            sl_order_id: None,
+            tp_order_id: None,
+            is_live: true,
+        };
+        let pnl_sl = short_pos.qty * (short_pos.entry_px - 0.0096093);
+        st.record_closed_trade(t0 + HOUR_MS, &short_pos, 0.0096093, 1.39, pnl_sl, "SL");
+        let tr_sl = st.trades.last().unwrap();
+        let expected_slip_usd = 290_010.0 * (0.00902 - 0.0096093); // ~ -$170.90
+        let expected_slip_bps = (0.00902 - 0.0096093) / 0.00902 * 10_000.0; // ~ -653.3 bp
+        assert!((tr_sl.expected_exit_px - 0.00902).abs() < 1e-12);
+        assert!((tr_sl.slippage_usd - expected_slip_usd).abs() < 1e-6);
+        assert!((tr_sl.slippage_bps - expected_slip_bps).abs() < 1e-6);
+
+        // 2) Long TP filled exactly at limit TP -> 0 slippage
+        let long_pos = OpenPosition {
+            side: 1,
+            symbol: "BTCUSDT".into(),
+            entry_px: 100_000.0,
+            sl_px: 95_000.0,
+            tp_px: 106_000.0,
+            qty: 0.1,
+            ..short_pos
+        };
+        st.record_closed_trade(t0 + 2 * HOUR_MS, &long_pos, 106_000.0, 2.12, 600.0, "TP");
+        let tr_tp = st.trades.last().unwrap();
+        assert!((tr_tp.expected_exit_px - 106_000.0).abs() < 1e-12);
+        assert!(tr_tp.slippage_usd.abs() < 1e-9);
+        assert!(tr_tp.slippage_bps.abs() < 1e-9);
+
+        // Cumulative slippage equals sum of both trades
+        assert!((st.total_slippage_usd - expected_slip_usd).abs() < 1e-6);
+    }
 }

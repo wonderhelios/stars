@@ -422,6 +422,12 @@ pub struct ClosedTrade {
     pub r_mult: f64,
     pub fee_usd: f64,
     pub funding_usd: f64,
+    #[serde(default)]
+    pub expected_exit_px: f64,
+    #[serde(default)]
+    pub slippage_usd: f64,
+    #[serde(default)]
+    pub slippage_bps: f64,
     pub reason: String,
 }
 
@@ -500,6 +506,8 @@ pub struct LimitOcoState {
     pub unrealized_pnl: f64,
     pub total_fees: f64,
     pub total_funding: f64,
+    #[serde(default)]
+    pub total_slippage_usd: f64,
     pub peak_equity: f64,
     pub max_dd_pct: f64,
     pub gross_notional: f64,
@@ -574,6 +582,7 @@ impl LimitOcoState {
             unrealized_pnl: 0.0,
             total_fees: 0.0,
             total_funding: 0.0,
+            total_slippage_usd: 0.0,
             peak_equity: cap,
             max_dd_pct: 0.0,
             gross_notional: 0.0,
