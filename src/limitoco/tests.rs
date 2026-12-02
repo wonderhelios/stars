@@ -652,4 +652,51 @@ mod tests {
         assert_eq!(st.history.len(), 4);
         assert!((st.history.last().unwrap().1 - 10_275.25).abs() < 1e-6);
     }
+
+    #[test]
+    fn live_p0_helpers_cover_algo_sl_trigger_vwap_and_cross_leverage() {
+        use super::binance::BinanceTradeFill;
+        use super::live_exec::{closing_fills_vwap, is_algo_sl_triggered, live_target_leverage};
+
+        // Algo SL status matching covers TRIGGERING / EXECUTED in addition to terminal states
+        assert!(is_algo_sl_triggered("TRIGGERING"));
+        assert!(is_algo_sl_triggered("TRIGGERED"));
+        assert!(is_algo_sl_triggered("FINISHED"));
+        assert!(is_algo_sl_triggered("EXECUTED"));
+        assert!(!is_algo_sl_triggered("NEW"));
+        assert!(!is_algo_sl_triggered("WORKING"));
+
+        // Quantity-weighted VWAP across multi-fill SL execution (like MONUSDT)
+        let fills = vec![
+            BinanceTradeFill {
+                symbol: "MONUSDT".into(),
+                order_id: 1,
+                price: 0.00959,
+                qty: 100_000.0,
+                realized_pnl: -120.0,
+                commission: 0.48,
+                commission_asset: "USDT".into(),
+                time: 1000,
+            },
+            BinanceTradeFill {
+                symbol: "MONUSDT".into(),
+                order_id: 1,
+                price: 0.00962,
+                qty: 190_010.0,
+                realized_pnl: -235.0,
+                commission: 0.91,
+                commission_asset: "USDT".into(),
+                time: 1001,
+            },
+        ];
+        let vwap = closing_fills_vwap(&fills).expect("expected VWAP");
+        let expected = (0.00959 * 100_000.0 + 0.00962 * 190_010.0) / 290_010.0;
+        assert!((vwap - expected).abs() < 1e-9);
+
+        // Cross margin leverage covers max_total_gross_lev (6x..10x) instead of capping at 3x
+        assert_eq!(live_target_leverage(4.5), 6);
+        assert_eq!(live_target_leverage(6.0), 6);
+        assert_eq!(live_target_leverage(8.0), 8);
+        assert_eq!(live_target_leverage(12.0), 10);
+    }
 }

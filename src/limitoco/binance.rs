@@ -642,6 +642,39 @@ impl BinanceClient {
         Ok(out)
     }
 
+    /// Fetch settled funding fee cashflows (`incomeType=FUNDING_FEE`) for a symbol since `start_ms`.
+    /// Positive `income` means we received funding; negative means we paid funding.
+    pub async fn fetch_funding_income(&self, symbol: &str, start_ms: i64) -> Result<Vec<(i64, f64)>> {
+        let v = self
+            .send_signed(
+                reqwest::Method::GET,
+                "/fapi/v1/income",
+                &[
+                    ("symbol", symbol.to_string()),
+                    ("incomeType", "FUNDING_FEE".into()),
+                    ("startTime", start_ms.max(0).to_string()),
+                    ("limit", "50".into()),
+                ],
+            )
+            .await?;
+        let mut out = Vec::new();
+        if let Some(arr) = v.as_array() {
+            for item in arr {
+                let ts = item.get("time").and_then(|x| x.as_i64()).unwrap_or(0);
+                let inc = item
+                    .get("income")
+                    .and_then(|x| x.as_str())
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                if ts > 0 && inc.is_finite() && inc.abs() > 0.0 {
+                    out.push((ts, inc));
+                }
+            }
+        }
+        out.sort_by_key(|x| x.0);
+        Ok(out)
+    }
+
     pub async fn preflight_check(&self) -> LivePreflightReport {
         let mut rep = LivePreflightReport {
             api_configured: true,

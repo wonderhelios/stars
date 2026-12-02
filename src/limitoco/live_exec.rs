@@ -7,13 +7,47 @@
 
 use super::binance::{
     make_client_oid, round_price, round_qty_floor, BinanceClient, BinanceCredentials,
-    BinanceOrder, LivePreflightReport, RoundMode, SymbolFilter, CLIENT_OID_PREFIX,
+    BinanceOrder, BinanceTradeFill, LivePreflightReport, RoundMode, SymbolFilter, CLIENT_OID_PREFIX,
 };
 use super::feed::{build_binance_http, fapi_base};
 use super::{Bar1h, LimitOcoState, OpenPosition, PendingOrder, SignalOrder, HOUR_MS};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
+use std::time::Duration;
 use tracing::warn;
+
+/// Match Binance Algo Order terminal/in-flight trigger statuses so fast 5s/30s polling
+/// never mislabels an actively triggering SL fill as `"MANUAL"`.
+pub(super) fn is_algo_sl_triggered(status: &str) -> bool {
+    matches!(
+        status,
+        "TRIGGERED" | "TRIGGERING" | "FINISHED" | "FILLED" | "EXECUTED"
+    )
+}
+
+/// Compute quantity-weighted VWAP exit price across closing `userTrades` fills.
+pub(super) fn closing_fills_vwap(fills: &[BinanceTradeFill]) -> Option<f64> {
+    let mut sum_pq = 0.0;
+    let mut sum_q = 0.0;
+    for f in fills {
+        if f.price > 0.0 && f.qty > 0.0 {
+            sum_pq += f.price * f.qty;
+            sum_q += f.qty;
+        }
+    }
+    if sum_q > 1e-12 {
+        Some(sum_pq / sum_q)
+    } else {
+        fills.last().filter(|f| f.price > 0.0).map(|f| f.price)
+    }
+}
+
+/// Target Binance account leverage for Cross Margin mode:
+/// must cover `max_total_gross_lev` (at least 6x, capped at 10x) so concurrent `free_2x`
+/// resting orders do not trip `-2019 Margin is insufficient` while risk stays enforced in code.
+pub(super) fn live_target_leverage(max_total_gross_lev: f64) -> u32 {
+    (max_total_gross_lev.ceil() as u32).max(6).clamp(6, 10)
+}
 
 fn build_live_client(http: &reqwest::Client, base: &str) -> Result<BinanceClient> {
     let creds = BinanceCredentials::from_env()
@@ -138,7 +172,46 @@ async fn reconcile_live(
                         format!("[{}] {} 实盘成交后挂止损失败({e})，触发紧急市价平仓保护", pend.sleeve, sym),
                     );
                     let em_oid = make_client_oid("em", &pend.sleeve, &sym, ts_ms);
-                    let _ = binance.place_market_close(&sym, pend.side, &qty_str, &em_oid).await;
+                    let em_ord = binance.place_market_close(&sym, pend.side, &qty_str, &em_oid).await.ok();
+                    let em_px = em_ord
+                        .as_ref()
+                        .map(|o| o.avg_price)
+                        .filter(|&p| p > 0.0)
+                        .unwrap_or(mark_px);
+                    let em_pnl = qty * if pend.side == 1 { em_px - fill_px } else { fill_px - em_px };
+                    let em_fee = qty * em_px * state.config.sl_cost;
+                    let ac = asset_class_by_sym.get(&sym).cloned().unwrap_or_else(|| "crypto".into());
+                    let em_pos = OpenPosition {
+                        sleeve: pend.sleeve,
+                        symbol: sym,
+                        asset_class: ac,
+                        side: pend.side,
+                        entry_ts: ts_ms,
+                        last_fund_ts: ts_ms,
+                        entry_px: fill_px,
+                        mark_px: em_px,
+                        qty,
+                        notional,
+                        risk_usd,
+                        sl_px: pend.sl_px,
+                        tp_px: pend.tp_px,
+                        sl_pct: sl_dist * 100.0,
+                        tp_pct: (pend.tp_px - fill_px).abs() / fill_px.max(1e-12) * 100.0,
+                        max_hold_bars: pend.max_hold_bars,
+                        max_hold_hours: pend.max_hold_bars,
+                        hold_bars: 0,
+                        hold_hours: 0,
+                        fee_usd: efee,
+                        funding_usd: 0.0,
+                        unreal_pnl: 0.0,
+                        unreal_r: 0.0,
+                        progress_pct: 0.0,
+                        reason: pend.reason,
+                        sl_order_id: None,
+                        tp_order_id: None,
+                        is_live: true,
+                    };
+                    state.record_closed_trade(ts_ms, &em_pos, em_px, em_fee, em_pnl, "EMERG");
                     continue;
                 }
             };
@@ -263,17 +336,47 @@ async fn reconcile_live(
                 }
             }
             if let Some(sl_id) = pos.sl_order_id {
-                if let Ok(o) = binance.query_algo_order(sl_id).await {
-                    if o.status == "TRIGGERED" || o.status == "FINISHED" || o.status == "FILLED" {
+                if let Ok(mut o) = binance.query_algo_order(sl_id).await {
+                    if is_algo_sl_triggered(&o.status) {
                         exit_reason = "SL";
                         if o.avg_price > 0.0 { exit_px = o.avg_price; }
                     } else if o.status == "NEW" || o.status == "WORKING" {
-                        let _ = binance.cancel_algo_order(sl_id).await;
+                        if exit_reason == "MANUAL" {
+                            // Wait 500ms and re-check once to avoid the ~330ms Binance Algo status
+                            // propagation race that otherwise mislabels an SL fill as MANUAL.
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            if let Ok(o2) = binance.query_algo_order(sl_id).await {
+                                o = o2;
+                            }
+                        }
+                        if is_algo_sl_triggered(&o.status) {
+                            exit_reason = "SL";
+                            if o.avg_price > 0.0 { exit_px = o.avg_price; }
+                        } else if o.status == "NEW" || o.status == "WORKING" {
+                            let _ = binance.cancel_algo_order(sl_id).await;
+                        }
                     }
                 }
             }
 
-            // Pull actual realized PnL & exit fee from userTrades when available
+            // Sync any final settled funding cashflows before recording the closed trade
+            if let Ok(fin) = binance.fetch_funding_income(&sym, pos.last_fund_ts + 1).await {
+                let mut f_add = 0.0;
+                let mut max_ft = pos.last_fund_ts;
+                for (ft, inc) in fin {
+                    if ft > pos.last_fund_ts && ft <= ts_ms + 60_000 {
+                        f_add += inc;
+                        if ft > max_ft { max_ft = ft; }
+                    }
+                }
+                if f_add.abs() > 0.0 {
+                    pos.funding_usd += f_add;
+                    state.total_funding += f_add;
+                    pos.last_fund_ts = max_ft;
+                }
+            }
+
+            // Pull actual realized PnL, VWAP exit price & exit fee from userTrades when available
             let mut pnl_gross = pos.qty * if pos.side == 1 { exit_px - pos.entry_px } else { pos.entry_px - exit_px };
             let mut exit_fee = pos.qty * exit_px * if exit_reason == "TP" { state.config.maker_fee } else { state.config.sl_cost };
             if let Ok(fills) = binance.fetch_recent_trades(&sym, pos.entry_ts.saturating_sub(60_000)).await {
@@ -281,8 +384,8 @@ async fn reconcile_live(
                 if !closing.is_empty() {
                     pnl_gross = closing.iter().map(|f| f.realized_pnl).sum();
                     exit_fee = closing.iter().map(|f| f.commission).sum();
-                    if let Some(last) = closing.last() {
-                        if last.price > 0.0 { exit_px = last.price; }
+                    if let Some(vwap) = closing_fills_vwap(&closing) {
+                        exit_px = vwap;
                     }
                 }
             }
@@ -290,7 +393,24 @@ async fn reconcile_live(
             continue;
         }
 
-        // Still open on Binance: refresh live fields & verify time exit / OCO bracket health
+        // Still open on Binance: sync settled funding on hourly reconciliation, refresh live fields
+        if record_history {
+            if let Ok(fin) = binance.fetch_funding_income(&sym, pos.last_fund_ts + 1).await {
+                let mut f_add = 0.0;
+                let mut max_ft = pos.last_fund_ts;
+                for (ft, inc) in fin {
+                    if ft > pos.last_fund_ts && ft <= ts_ms + 60_000 {
+                        f_add += inc;
+                        if ft > max_ft { max_ft = ft; }
+                    }
+                }
+                if f_add.abs() > 0.0 {
+                    pos.funding_usd += f_add;
+                    state.total_funding += f_add;
+                    pos.last_fund_ts = max_ft;
+                }
+            }
+        }
         if let Some(lp) = live_pos {
             pos.qty = lp.position_amt.abs();
             if lp.entry_price > 0.0 {
@@ -563,7 +683,8 @@ async fn submit_live_signals(
     if equity <= 0.0 {
         return;
     }
-    let target_lev = (state.config.max_pos_lev.ceil() as u32).clamp(2, 10);
+    let target_lev = live_target_leverage(state.config.max_total_gross_lev);
+    let mut batch_notional = 0.0;
 
     for sig in signals {
         let sym = sig.symbol.clone();
@@ -601,7 +722,7 @@ async fn submit_live_signals(
         let size_base = if state.config.compounding { equity } else { state.capital };
         let risk_usd = size_base * state.config.risk_per_trade;
         let notional = (risk_usd / sl_dist).min(size_base * state.config.max_pos_lev);
-        if state.gross_notional + notional > equity * state.config.max_total_gross_lev {
+        if state.gross_notional + batch_notional + notional > equity * state.config.max_total_gross_lev {
             continue;
         }
 
@@ -653,6 +774,7 @@ async fn submit_live_signals(
         let coid = make_client_oid("e", &sig.sleeve, &sym, ts_ms);
         match binance.place_gtx_limit(&sym, sig.side, &qty_str, &lim_str, &coid).await {
             Ok(ord) => {
+                batch_notional += qty * lim_px;
                 if sig.sleeve == "A" {
                     state.funnel.a_placed += 1;
                 } else {
