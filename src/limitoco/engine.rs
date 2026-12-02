@@ -232,9 +232,10 @@ impl LimitOcoState {
         equity
     }
 
-    /// Record an equity/leverage point at 5-minute resolution (updating the latest bucket in place
-    /// so the curve tail stays live without bloating state). Automatically compacts points older
-    /// than 48h to 1h spacing once history grows large.
+    /// Record an equity/leverage point using fixed 5-minute time buckets.
+    /// Within the same 5-minute bucket (e.g. 12:00..12:04:59), the latest point is updated in place
+    /// so the curve tip stays real-time; crossing any 5-minute boundary ALWAYS appends a new point
+    /// (preventing sliding-window overwrite starvation under 5s/30s ticks).
     pub fn record_history_point(&mut self, ts_ms: i64, equity: f64, gross_lev: f64) {
         if !equity.is_finite() || equity <= 0.0 {
             return;
@@ -249,7 +250,7 @@ impl LimitOcoState {
             if ts_ms < last.0 {
                 return;
             }
-            if ts_ms - last.0 < BUCKET_MS {
+            if ts_ms.div_euclid(BUCKET_MS) == last.0.div_euclid(BUCKET_MS) {
                 *last = pt;
             } else {
                 self.history.push(pt);
@@ -264,7 +265,7 @@ impl LimitOcoState {
             for &item in &self.history {
                 if item.0 < cutoff {
                     if let Some(prev) = compacted.last_mut() {
-                        if item.0 - prev.0 < 55 * 60_000 {
+                        if item.0.div_euclid(HOUR_MS) == prev.0.div_euclid(HOUR_MS) {
                             *prev = item;
                             continue;
                         }

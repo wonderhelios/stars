@@ -634,23 +634,22 @@ mod tests {
 
     #[test]
     fn history_curve_records_at_5min_resolution_and_updates_live_tip() {
-        let t0 = 1_735_689_600_000i64;
+        let t0 = 1_735_689_600_000i64; // exact 5m boundary (00:00:00 UTC)
         let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), t0);
         assert_eq!(st.history.len(), 1);
 
-        // Within 5 min -> updates live tail in place
-        st.record_history_point(t0 + 2 * 60_000, 10_120.5, 0.5);
-        assert_eq!(st.history.len(), 1);
-        assert!((st.history[0].1 - 10_120.5).abs() < 1e-6);
+        // Regression test: continuous 30s ticks over 15 minutes MUST append 1 point per 5m bucket
+        // (never sliding-window overwrite forever!)
+        for step in 1..=30i64 {
+            st.record_history_point(t0 + step * 30_000, 10_000.0 + (step as f64) * 5.0, 0.5);
+        }
+        // Buckets covered: 00:00 (initial), 00:05, 00:10, 00:15 -> 4 distinct points
+        assert_eq!(st.history.len(), 4);
+        assert!((st.history.last().unwrap().1 - 10_150.0).abs() < 1e-6);
 
-        // >= 5 min later -> appends new bucket point
-        st.record_history_point(t0 + 7 * 60_000, 10_250.0, 0.6);
-        assert_eq!(st.history.len(), 2);
-        assert!((st.history[1].1 - 10_250.0).abs() < 1e-6);
-
-        // 10s later -> updates latest bucket tip in place
-        st.record_history_point(t0 + 7 * 60_000 + 10_000, 10_275.25, 0.61);
-        assert_eq!(st.history.len(), 2);
-        assert!((st.history[1].1 - 10_275.25).abs() < 1e-6);
+        // 10s later in the same 00:15 bucket -> updates live tip in place
+        st.record_history_point(t0 + 15 * 60_000 + 10_000, 10_275.25, 0.61);
+        assert_eq!(st.history.len(), 4);
+        assert!((st.history.last().unwrap().1 - 10_275.25).abs() < 1e-6);
     }
 }
