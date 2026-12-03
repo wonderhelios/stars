@@ -93,15 +93,42 @@ async fn reconcile_live(
     state.roll_daily_breaker(ts_ms);
     let _ = binance.sync_time().await?;
 
-    if binance.is_dual_side_position().await? {
+    // Check Hedge vs One-Way mode on hourly reconciliation (30 weight); avoid burning 30w on every 10s tick.
+    if record_history && binance.is_dual_side_position().await? {
         state.config.running = false;
         state.running = false;
         bail!("币安账户处于双向持仓模式 (Hedge)，已自动暂停实盘，请切换为单向持仓 (One-Way)");
     }
 
     let acct = binance.fetch_account().await?;
-    let open_orders = binance.fetch_open_orders(None).await?;
-    let open_algo_orders = binance.fetch_open_algo_orders(None).await.unwrap_or_default();
+
+    // Weight-optimized open-order queries:
+    // - `/fapi/v1/openOrders` & `/fapi/v1/openAlgoOrders` without `symbol` cost 40 weight EACH (80w/tick!).
+    // - Querying per tracked symbol costs 1 weight each (~3-5w total) on intrabar ticks.
+    let mut tracked_order_syms: std::collections::BTreeSet<String> = state.pending.keys().cloned().collect();
+    for s in state.positions.keys() {
+        tracked_order_syms.insert(s.clone());
+    }
+    let open_orders: Vec<BinanceOrder> = if !record_history && tracked_order_syms.len() <= 12 {
+        let mut v = Vec::new();
+        for sym in &tracked_order_syms {
+            v.append(&mut binance.fetch_open_orders(Some(sym)).await?);
+        }
+        v
+    } else {
+        binance.fetch_open_orders(None).await?
+    };
+    let open_algo_orders: Vec<BinanceOrder> = if !record_history && state.positions.len() <= 12 {
+        let mut v = Vec::new();
+        for sym in state.positions.keys() {
+            if let Ok(mut list) = binance.fetch_open_algo_orders(Some(sym)).await {
+                v.append(&mut list);
+            }
+        }
+        v
+    } else {
+        binance.fetch_open_algo_orders(None).await.unwrap_or_default()
+    };
     let open_by_id: HashMap<i64, &BinanceOrder> = open_orders.iter().map(|o| (o.order_id, o)).collect();
     let open_algo_by_id: HashMap<i64, &BinanceOrder> = open_algo_orders.iter().map(|o| (o.order_id, o)).collect();
 
@@ -393,8 +420,8 @@ async fn reconcile_live(
             continue;
         }
 
-        // Still open on Binance: sync settled funding on hourly reconciliation, refresh live fields
-        if record_history {
+        // Still open on Binance: sync settled funding at most once per hour (30 weight per call)
+        if record_history && ts_ms - pos.last_fund_ts >= HOUR_MS {
             if let Ok(fin) = binance.fetch_funding_income(&sym, pos.last_fund_ts + 1).await {
                 let mut f_add = 0.0;
                 let mut max_ft = pos.last_fund_ts;

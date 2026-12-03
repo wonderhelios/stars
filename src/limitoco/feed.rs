@@ -395,7 +395,7 @@ pub async fn step_once(
                 targets.insert(s.clone());
             }
 
-            let sem = Arc::new(Semaphore::new(12));
+            let sem = Arc::new(Semaphore::new(6));
             let mut join_set = JoinSet::new();
             for sym in targets {
                 let c = client.clone();
@@ -421,6 +421,9 @@ pub async fn step_once(
                     let nf = fetch_funding_history(&c, &b_url, &sym, f_start, cur_hour_open, f_lim)
                         .await
                         .unwrap_or_default();
+                    if k_lim > 24 {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                    }
                     Some((sym, nb, nf))
                 });
             }

@@ -10,7 +10,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -41,7 +41,9 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
         let mark_prices = fetch_premium_marks(&client, &base).await?;
         let cur_hour_open = now.div_euclid(HOUR_MS) * HOUR_MS;
         let latest_closed_bar_ts = cur_hour_open - HOUR_MS;
-        let need_hourly_scan = force_scan || latest_closed_bar_ts > state.last_bar_ms;
+        // Stagger automatic hourly scan by 15s past the hour so Limit-OCO live finishes first (zero IP weight collision).
+        let need_hourly_scan =
+            force_scan || (latest_closed_bar_ts > state.last_bar_ms && now - cur_hour_open >= 15_000);
 
         if need_hourly_scan {
             let mut cache = MarketDataCache::load(&cache_path);
@@ -79,7 +81,7 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
                 targets.insert(s.clone());
             }
 
-            let sem = Arc::new(Semaphore::new(12));
+            let sem = Arc::new(Semaphore::new(4));
             let mut join_set = JoinSet::new();
             for sym in targets {
                 let c = client.clone();
@@ -117,6 +119,9 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
                     let nf = fetch_funding_history(&c, &b_url, &sym, f_start, cur_hour_open, f_lim)
                         .await
                         .unwrap_or_default();
+                    if k_lim > 24 {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                    }
                     Some((sym, nb, nf))
                 });
             }
