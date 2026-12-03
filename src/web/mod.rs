@@ -2,6 +2,7 @@
 
 mod assets;
 mod limitoco;
+mod squeeze;
 
 use axum::{
     http::{header, StatusCode},
@@ -23,6 +24,9 @@ pub struct AppState {
     pub shadow_path: Arc<PathBuf>,
     pub live_path: Arc<PathBuf>,
     pub limitoco_gate: Arc<Mutex<()>>,
+    pub squeeze: Arc<Mutex<crate::squeeze::SqueezeState>>,
+    pub squeeze_path: Arc<PathBuf>,
+    pub squeeze_gate: Arc<Mutex<()>>,
     /// Short-lived (5s) public Binance mark-price cache for real-time open-position PnL on UI refresh.
     pub live_marks: Arc<Mutex<(i64, HashMap<String, f64>)>>,
 }
@@ -49,6 +53,7 @@ pub fn router(state: AppState) -> Router {
         .route("/js/core/chart.js", get(assets::js_core_chart))
         .route("/js/core/pager.js", get(assets::js_core_pager))
         .route("/js/views/limitoco.js", get(assets::js_view_limitoco))
+        .route("/js/views/squeeze.js", get(assets::js_view_squeeze))
         .route("/api/health", get(health))
         .route("/api/limitoco", get(limitoco::limitoco_status))
         .route("/api/limitoco/config", get(limitoco::limitoco_config_get).post(limitoco::limitoco_config_save))
@@ -59,6 +64,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/limitoco/step", post(limitoco::limitoco_step))
         .route("/api/limitoco/reset", post(limitoco::limitoco_reset))
         .route("/api/limitoco/flatten", post(limitoco::limitoco_flatten))
+        .route("/api/squeeze", get(squeeze::squeeze_status))
+        .route("/api/squeeze/config", get(squeeze::squeeze_config_get).post(squeeze::squeeze_config_save))
+        .route("/api/squeeze/start", post(squeeze::squeeze_start))
+        .route("/api/squeeze/stop", post(squeeze::squeeze_stop))
+        .route("/api/squeeze/step", post(squeeze::squeeze_step))
+        .route("/api/squeeze/reset", post(squeeze::squeeze_reset))
+        .route("/api/squeeze/flatten", post(squeeze::squeeze_flatten))
         .layer(axum::middleware::from_fn({
             let token = state.auth_token.clone();
             move |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {

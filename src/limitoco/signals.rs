@@ -70,7 +70,7 @@ pub struct SeriesIndicators {
     pub last_funding: Vec<f64>,
 }
 
-pub(super) fn ema_vec(vals: &[f64], span: usize) -> Vec<f64> {
+pub(crate) fn ema_vec(vals: &[f64], span: usize) -> Vec<f64> {
     let n = vals.len();
     if n == 0 {
         return Vec::new();
@@ -87,7 +87,7 @@ pub(super) fn ema_vec(vals: &[f64], span: usize) -> Vec<f64> {
     out
 }
 
-fn wilder_atr_vec(bars: &[Bar1h], period: usize) -> Vec<f64> {
+pub(crate) fn wilder_atr_vec(bars: &[Bar1h], period: usize) -> Vec<f64> {
     let n = bars.len();
     if n == 0 {
         return Vec::new();
@@ -118,7 +118,7 @@ fn wilder_atr_vec(bars: &[Bar1h], period: usize) -> Vec<f64> {
     atr
 }
 
-pub(super) fn rolling_mean_vec(vals: &[f64], win: usize) -> Vec<f64> {
+pub(crate) fn rolling_mean_vec(vals: &[f64], win: usize) -> Vec<f64> {
     let n = vals.len();
     let mut out = vec![0.0; n];
     let mut acc = 0.0;
@@ -152,7 +152,7 @@ fn daily_rsi2_causal_vec(closes: &[f64]) -> Vec<f64> {
 }
 
 /// Strictly causal funding alignment: latest settled rate with `fund_ts < open_time_ms + HOUR_MS`.
-pub(super) fn align_last_funding_strict(open_times: &[i64], funding_events: &[(i64, f64)]) -> Vec<f64> {
+pub(crate) fn align_last_funding_strict(open_times: &[i64], funding_events: &[(i64, f64)]) -> Vec<f64> {
     let n = open_times.len();
     let mut out = vec![0.0; n];
     if funding_events.is_empty() || n == 0 {

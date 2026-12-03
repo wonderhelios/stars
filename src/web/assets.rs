@@ -12,6 +12,7 @@ const JS_CORE_FMT: &str = include_str!("../../static/js/core/fmt.js");
 const JS_CORE_CHART: &str = include_str!("../../static/js/core/chart.js");
 const JS_CORE_PAGER: &str = include_str!("../../static/js/core/pager.js");
 const JS_VIEW_LIMITOCO: &str = include_str!("../../static/js/views/limitoco.js");
+const JS_VIEW_SQUEEZE: &str = include_str!("../../static/js/views/squeeze.js");
 
 fn static_asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
     (
@@ -33,3 +34,4 @@ pub(super) async fn js_core_fmt() -> impl IntoResponse { static_asset("text/java
 pub(super) async fn js_core_chart() -> impl IntoResponse { static_asset("text/javascript; charset=utf-8", JS_CORE_CHART) }
 pub(super) async fn js_core_pager() -> impl IntoResponse { static_asset("text/javascript; charset=utf-8", JS_CORE_PAGER) }
 pub(super) async fn js_view_limitoco() -> impl IntoResponse { static_asset("text/javascript; charset=utf-8", JS_VIEW_LIMITOCO) }
+pub(super) async fn js_view_squeeze() -> impl IntoResponse { static_asset("text/javascript; charset=utf-8", JS_VIEW_SQUEEZE) }

@@ -1,25 +1,62 @@
 import { setToken, showToast } from "./core/api.js";
 import { createLimitOcoView } from "./views/limitoco.js";
+import { createSqueezeView } from "./views/squeeze.js";
 
 const viewEl = document.getElementById("app-view");
-const app = createLimitOcoView();
+const views = {
+  limitoco: createLimitOcoView(),
+  squeeze: createSqueezeView(),
+};
 
-function syncTabButtons(activeTab) {
+let activeStrat = "limitoco";
+let activeTab = "board";
+
+function currentView() {
+  return views[activeStrat];
+}
+
+function syncNavUI() {
+  document.querySelectorAll("#pm-strat-switch [data-strat]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.strat === activeStrat);
+  });
   document.querySelectorAll("#pm-top-tabs [data-tab]").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === activeTab);
   });
   document.querySelectorAll("#pm-mobile-nav [data-tab]").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === activeTab);
   });
+  const hash = activeStrat === "limitoco" ? `#${activeTab}` : `#${activeStrat}/${activeTab}`;
+  if (location.hash !== hash) {
+    history.replaceState(null, "", hash);
+  }
 }
 
 function setTab(tab) {
-  app.setTab(tab);
-  syncTabButtons(tab);
-  if (location.hash !== `#${tab}`) {
-    history.replaceState(null, "", `#${tab}`);
-  }
+  activeTab = tab;
+  currentView().setTab(tab);
+  syncNavUI();
 }
+
+async function setStrategy(strat, tab = "board") {
+  if (!views[strat]) return;
+  if (strat === activeStrat) {
+    setTab(tab);
+    return;
+  }
+  currentView().destroy();
+  activeStrat = strat;
+  activeTab = tab;
+  syncNavUI();
+  await currentView().mount(viewEl, activeTab);
+}
+
+document.querySelectorAll("#pm-strat-switch [data-strat]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setStrategy(btn.dataset.strat, activeTab).catch((e) => {
+      showToast(`切换失败：${e.message}`, "neg");
+    });
+  });
+});
 
 document.querySelectorAll("#pm-top-tabs [data-tab], #pm-mobile-nav [data-tab]").forEach((btn) => {
   btn.addEventListener("click", () => setTab(btn.dataset.tab));
@@ -38,12 +75,12 @@ document.getElementById("btn-theme")?.addEventListener("click", () => {
     document.documentElement.dataset.theme = "light";
     localStorage.setItem("stars_theme", "light");
   }
-  app.refresh().catch(() => {});
+  currentView().refresh().catch(() => {});
 });
 
 document.getElementById("btn-refresh")?.addEventListener("click", async () => {
   try {
-    await app.refresh();
+    await currentView().refresh();
     showToast("已刷新", "info", 1400);
   } catch (e) {
     showToast(`刷新失败：${e.message}`, "neg");
@@ -51,7 +88,7 @@ document.getElementById("btn-refresh")?.addEventListener("click", async () => {
 });
 
 document.getElementById("btn-toggle-run")?.addEventListener("click", () => {
-  app.toggleRun();
+  currentView().toggleRun();
 });
 
 // Bearer token modal
@@ -74,7 +111,7 @@ async function submitAuth() {
   if (authModal) authModal.hidden = true;
   if (authInput) authInput.value = "";
   try {
-    await app.refresh();
+    await currentView().refresh();
     showToast("鉴权通过", "pos");
   } catch {
     openAuth();
@@ -88,21 +125,27 @@ authInput?.addEventListener("keydown", (e) => {
 
 document.getElementById("pm-brand-home")?.addEventListener("click", (e) => {
   e.preventDefault();
-  setTab("board");
+  setStrategy("limitoco", "board").catch(() => {});
 });
 
-// Initialize
-const initTab = ["board", "markets", "settings"].includes(location.hash.replace(/^#/, ""))
-  ? location.hash.replace(/^#/, "")
-  : "board";
-syncTabButtons(initTab);
-app.mount(viewEl, initTab);
+// Parse initial hash: `#board`, `#markets`, `#settings`, or `#squeeze/board`
+const rawHash = location.hash.replace(/^#/, "");
+if (rawHash.startsWith("squeeze")) {
+  activeStrat = "squeeze";
+  const part = rawHash.split("/")[1] || "board";
+  activeTab = ["board", "markets", "settings"].includes(part) ? part : "board";
+} else {
+  activeStrat = "limitoco";
+  activeTab = ["board", "markets", "settings"].includes(rawHash) ? rawHash : "board";
+}
+syncNavUI();
+currentView().mount(viewEl, activeTab);
 
 // Auto-poll every 10s when tab visible, and immediately on returning to tab
 setInterval(() => {
-  if (!document.hidden) app.poll().catch(() => {});
+  if (!document.hidden) currentView().poll().catch(() => {});
 }, 10_000);
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) app.poll().catch(() => {});
+  if (!document.hidden) currentView().poll().catch(() => {});
 });

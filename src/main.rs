@@ -1,5 +1,6 @@
 mod limitoco;
 mod scheduler;
+mod squeeze;
 mod web;
 
 use crate::web::AppState;
@@ -34,6 +35,14 @@ async fn main() -> anyhow::Result<()> {
                 .into_owned()
         }),
     );
+    let squeeze_path = PathBuf::from(
+        std::env::var("STARS_SQUEEZE").unwrap_or_else(|_| {
+            shadow_path
+                .with_file_name("squeeze_shadow.json")
+                .to_string_lossy()
+                .into_owned()
+        }),
+    );
 
     // Prefer persisted live ledger if it was actively left in live mode; otherwise load shadow ledger.
     let initial_state = if live_path.exists() {
@@ -46,6 +55,7 @@ async fn main() -> anyhow::Result<()> {
     } else {
         limitoco::LimitOcoState::load(&shadow_path)
     };
+    let initial_squeeze = squeeze::SqueezeState::load(&squeeze_path);
 
     let mode_tag = initial_state.config.mode.clone();
     let state = AppState {
@@ -54,6 +64,9 @@ async fn main() -> anyhow::Result<()> {
         shadow_path: Arc::new(shadow_path.clone()),
         live_path: Arc::new(live_path.clone()),
         limitoco_gate: Arc::new(Mutex::new(())),
+        squeeze: Arc::new(Mutex::new(initial_squeeze)),
+        squeeze_path: Arc::new(squeeze_path.clone()),
+        squeeze_gate: Arc::new(Mutex::new(())),
         live_marks: Arc::new(Mutex::new((0, std::collections::HashMap::new()))),
     };
 
@@ -62,8 +75,13 @@ async fn main() -> anyhow::Result<()> {
     let app = web::router(state);
     let addr = std::env::var("STARS_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    info!("stars Limit-OCO V2.1 listening on http://{addr} (mode={mode_tag})");
-    info!("shadow ledger: {} | live ledger: {}", shadow_path.display(), live_path.display());
+    info!("stars Limit-OCO V2.2 + Squeeze Shadow listening on http://{addr} (mode={mode_tag})");
+    info!(
+        "shadow ledger: {} | live ledger: {} | squeeze shadow: {}",
+        shadow_path.display(),
+        live_path.display(),
+        squeeze_path.display()
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }

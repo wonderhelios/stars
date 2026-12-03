@@ -46,4 +46,28 @@ pub fn spawn_all(state: &AppState) {
             }
         }
     });
+
+    // Independent 30s shadow loop for Negative-Funding Short-Squeeze Breakout Long
+    let sq = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let should_run = sq.squeeze.lock().await.config.running;
+            if !should_run {
+                continue;
+            }
+            let Ok(_gate) = sq.squeeze_gate.try_lock() else {
+                continue;
+            };
+            let mut snapshot = sq.squeeze.lock().await.clone();
+            crate::squeeze::step_once(&mut snapshot, &sq.squeeze_path, false).await;
+            let mut guard = sq.squeeze.lock().await;
+            if guard.started_at == snapshot.started_at {
+                let latest_cfg = guard.config.clone();
+                *guard = snapshot;
+                guard.sync_config(latest_cfg, crate::limitoco::now_ms());
+                let _ = guard.save(&sq.squeeze_path);
+            }
+        }
+    });
 }

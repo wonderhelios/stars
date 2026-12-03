@@ -42,7 +42,7 @@ impl MarketDataCache {
         Self::default()
     }
 
-    fn save(&self, path: &Path) {
+    pub(crate) fn save(&self, path: &Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -54,7 +54,7 @@ impl MarketDataCache {
         }
     }
 
-    fn merge_bars(&mut self, sym: &str, new_bars: Vec<Bar1h>) -> Vec<Bar1h> {
+    pub(crate) fn merge_bars(&mut self, sym: &str, new_bars: Vec<Bar1h>) -> Vec<Bar1h> {
         let mut by_ts: BTreeMap<i64, Bar1h> = BTreeMap::new();
         if let Some(old) = self.bars.get(sym) {
             for b in old {
@@ -74,7 +74,7 @@ impl MarketDataCache {
         trimmed
     }
 
-    fn merge_funding(&mut self, sym: &str, events: Vec<(i64, f64)>) -> Vec<(i64, f64)> {
+    pub(crate) fn merge_funding(&mut self, sym: &str, events: Vec<(i64, f64)>) -> Vec<(i64, f64)> {
         let mut by_ts: BTreeMap<i64, f64> = BTreeMap::new();
         if let Some(old) = self.funding.get(sym) {
             for &(t, r) in old {
@@ -183,7 +183,7 @@ pub async fn fetch_live_marks_fast(proxy_url: &str) -> Result<HashMap<String, f6
     Ok(out)
 }
 
-async fn fetch_premium_marks(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
+pub(crate) async fn fetch_premium_marks(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
     let v = get_json_retry(client, &format!("{base}/fapi/v1/premiumIndex")).await?;
     let mut out = HashMap::new();
     if let Some(arr) = v.as_array() {
@@ -202,7 +202,7 @@ async fn fetch_premium_marks(client: &reqwest::Client, base: &str) -> Result<Has
     Ok(out)
 }
 
-async fn fetch_exchange_universe(
+pub(crate) async fn fetch_exchange_universe(
     client: &reqwest::Client,
     base: &str,
 ) -> Result<(HashMap<String, String>, HashMap<String, SymbolFilter>, usize, usize)> {
@@ -234,7 +234,7 @@ async fn fetch_exchange_universe(
     Ok((eligible, filters, total_perps, excluded_stocks))
 }
 
-async fn fetch_24h_qv(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
+pub(crate) async fn fetch_24h_qv(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
     let v = get_json_retry(client, &format!("{base}/fapi/v1/ticker/24hr")).await?;
     let mut out = HashMap::new();
     if let Some(arr) = v.as_array() {
@@ -253,7 +253,7 @@ async fn fetch_24h_qv(client: &reqwest::Client, base: &str) -> Result<HashMap<St
     Ok(out)
 }
 
-async fn fetch_closed_1h_bars(
+pub(crate) async fn fetch_closed_1h_bars(
     client: &reqwest::Client,
     base: &str,
     sym: &str,
@@ -294,7 +294,7 @@ async fn fetch_closed_1h_bars(
     Ok(bars)
 }
 
-async fn fetch_funding_history(
+pub(crate) async fn fetch_funding_history(
     client: &reqwest::Client,
     base: &str,
     sym: &str,

@@ -84,9 +84,9 @@ pub fn utc_day_str(ts_ms: i64) -> String {
 
 pub mod binance;
 mod engine;
-mod feed;
+pub(crate) mod feed;
 mod live_exec;
-mod signals;
+pub(crate) mod signals;
 mod types;
 
 pub use binance::BinanceCredentials;
