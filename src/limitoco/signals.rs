@@ -151,7 +151,12 @@ fn daily_rsi2_causal_vec(closes: &[f64]) -> Vec<f64> {
     out
 }
 
-/// Strictly causal funding alignment: latest settled rate with `fund_ts < open_time_ms + HOUR_MS`.
+/// Tolerance for Binance funding settlement timestamp jitter (`HH:00:00.001..015`).
+pub(crate) const FUNDING_JITTER_MS: i64 = 5_000;
+
+/// Strictly causal funding alignment: latest settled rate with `fund_ts <= bar_close + 5s`.
+/// Captures Binance settlements stamped `+1..15ms` past the exact UTC hour boundary (e.g. `04:00:00.001`
+/// settled before the `04:00:03` live scan) while strictly excluding any future-bar settlements.
 pub(crate) fn align_last_funding_strict(open_times: &[i64], funding_events: &[(i64, f64)]) -> Vec<f64> {
     let n = open_times.len();
     let mut out = vec![0.0; n];
@@ -161,8 +166,8 @@ pub(crate) fn align_last_funding_strict(open_times: &[i64], funding_events: &[(i
     let mut ev = funding_events.to_vec();
     ev.sort_by_key(|x| x.0);
     for (i, &ot) in open_times.iter().enumerate() {
-        let bar_close = ot + HOUR_MS;
-        let idx = ev.partition_point(|x| x.0 < bar_close);
+        let cutoff = ot + HOUR_MS + FUNDING_JITTER_MS;
+        let idx = ev.partition_point(|x| x.0 <= cutoff);
         if idx > 0 {
             out[i] = ev[idx - 1].1;
         }

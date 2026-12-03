@@ -10,13 +10,14 @@ pub(crate) fn snap_hour(ts_ms: i64) -> i64 {
     ((ts_ms + HOUR_MS / 2).div_euclid(HOUR_MS)) * HOUR_MS
 }
 
-/// Strictly causal funding settlement interval (in hours) using only settlements `< bar_close`.
+/// Strictly causal funding settlement interval (in hours) using only settlements `<= bar_close + 5s`.
 /// Returns `Some(8)` for standard 8h funding coins, `Some(4)`/`Some(2)`/`Some(1)` for Binance-escalated coins,
-/// or `None` if fewer than 2 distinct settled hours exist before `bar_close`.
+/// or `None` if fewer than 2 distinct settled hours exist before `bar_close + 5s`.
 pub(crate) fn causal_funding_interval_hours(funding_events: &[(i64, f64)], bar_close: i64) -> Option<i64> {
+    let cutoff = bar_close + crate::limitoco::signals::FUNDING_JITTER_MS;
     let mut snapped: Vec<i64> = funding_events
         .iter()
-        .filter(|&&(t, _)| t < bar_close)
+        .filter(|&&(t, _)| t <= cutoff)
         .map(|&(t, _)| snap_hour(t))
         .collect();
     snapped.sort_unstable();

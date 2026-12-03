@@ -116,7 +116,7 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
                     let nb = fetch_closed_1h_bars(&c, &b_url, &sym, cur_hour_open, k_lim)
                         .await
                         .ok()?;
-                    let nf = fetch_funding_history(&c, &b_url, &sym, f_start, cur_hour_open, f_lim)
+                    let nf = fetch_funding_history(&c, &b_url, &sym, f_start, cur_hour_open + 5_000, f_lim)
                         .await
                         .unwrap_or_default();
                     if k_lim > 24 {

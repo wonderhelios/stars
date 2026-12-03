@@ -68,7 +68,11 @@ mod tests {
         let idx = cut - 1;
         let cut_close = bars_full[idx].open_time_ms + HOUR_MS;
         let bars_trunc = &bars_full[..cut];
-        let funding_trunc: Vec<(i64, f64)> = funding_full.iter().copied().filter(|&(t, _)| t < cut_close).collect();
+        let funding_trunc: Vec<(i64, f64)> = funding_full
+            .iter()
+            .copied()
+            .filter(|&(t, _)| t <= cut_close + 5_000)
+            .collect();
 
         let full = compute_indicators(&bars_full, &funding_full, 0.35, 72);
         let trunc = compute_indicators(bars_trunc, &funding_trunc, 0.35, 72);
@@ -84,11 +88,22 @@ mod tests {
     }
 
     #[test]
-    fn funding_alignment_is_strictly_before_bar_close() {
+    fn funding_alignment_captures_bar_close_jitter_without_future_leak() {
         let bars = make_bars(&[100.0; 10], 0.002, 1_000_000.0, 0);
-        let ind = compute_indicators(&bars, &[(0, 0.0001), (HOUR_MS, 0.0009)], 0.35, 72);
-        assert!((ind.last_funding[0] - 0.0001).abs() < 1e-12);
-        assert!((ind.last_funding[1] - 0.0009).abs() < 1e-12);
+        // Bar 0 closes at HOUR_MS; Binance stamps the bar-close settlement at HOUR_MS + 1ms (e.g. PARTIUSDT -3.78bp).
+        // Future settlement at 2*HOUR_MS + 2ms MUST NOT leak into bar 0.
+        let ind = compute_indicators(
+            &bars,
+            &[
+                (0, 0.00005),
+                (HOUR_MS + 1, -0.000378),
+                (2 * HOUR_MS + 2, -0.0012),
+            ],
+            0.35,
+            72,
+        );
+        assert!((ind.last_funding[0] - (-0.000378)).abs() < 1e-12);
+        assert!((ind.last_funding[1] - (-0.0012)).abs() < 1e-12);
     }
 
     #[test]

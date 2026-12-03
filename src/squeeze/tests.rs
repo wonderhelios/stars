@@ -58,11 +58,11 @@ fn squeeze_filters_commodities_4h_interval_and_runs_full_ema24_lifecycle() {
     // 360 flat bars at 100.0, then a fresh 7d breakout on bar 360 with 3x volume
     let mut closes = vec![100.0; 360];
     closes.push(104.0); // idx 360: fresh 7d high breakout
-    // Hold 6+ bars above EMA24, then drop below EMA24 on idx 368
-    for _ in 0..6 {
+    // Hold 9 bars above EMA24 (across the next 8h funding settlement at sig_ts + 9h), then drop below EMA24 on idx 370
+    for _ in 0..9 {
         closes.push(106.0);
     }
-    closes.push(101.0); // idx 367: still above SL, drops below EMA24 (~102.x)
+    closes.push(101.0); // idx 370: still above SL, drops below EMA24 (~103.x)
 
     let mut bars_ok = make_bars(&closes, 0.006, 2_000_000.0, t0);
     bars_ok[360].quote_volume = 6_000_000.0; // 3x avg_qv24
@@ -77,30 +77,33 @@ fn squeeze_filters_commodities_4h_interval_and_runs_full_ema24_lifecycle() {
 
     let sig_ts = t0 + 360 * HOUR_MS;
     let mut fund_map = HashMap::new();
-    // SOLUSDT: normal 8h funding <= -0.75bp (with jitter!) + another settlement at idx 364
+    // SOLUSDT: authentic 8h settlements with Binance +1..15ms jitter:
+    //   - sig_ts - 7h + 9ms  (-1.2bp)
+    //   - sig_ts + 1h + 13ms (-2.0bp): exact bar_close jitter -> MUST be seen by signal & 8h interval,
+    //                                  and MUST NOT be credited as phantom entry-bar funding!
+    //   - sig_ts + 9h + 5ms  (-2.5bp): settled during hold -> MUST be credited!
     fund_map.insert(
         "SOLUSDT".into(),
         vec![
-            (sig_ts - 8 * HOUR_MS + 9, -0.00012),
-            (sig_ts + 11, -0.00015), // exact bar_open jitter at sig_ts (before sig_ts + 1h close)
-            (sig_ts + HOUR_MS + 13, -0.00020), // jittered right at entry hour -> MUST NOT be credited!
-            (sig_ts + 4 * HOUR_MS + 5, -0.00025), // settled during hold -> MUST be credited!
+            (sig_ts - 7 * HOUR_MS + 9, -0.00012),
+            (sig_ts + HOUR_MS + 13, -0.00020),
+            (sig_ts + 9 * HOUR_MS + 5, -0.00025),
         ],
     );
     // FASTUSDT: escalated 4h funding -> MUST be blocked by only_8h_funding!
     fund_map.insert(
         "FASTUSDT".into(),
         vec![
-            (sig_ts - 4 * HOUR_MS + 4, -0.00020),
-            (sig_ts + 6, -0.00025),
+            (sig_ts - 3 * HOUR_MS + 4, -0.00020),
+            (sig_ts + HOUR_MS + 6, -0.00025),
         ],
     );
     // XAUUSDT: commodity -> MUST be excluded!
     fund_map.insert(
         "XAUUSDT".into(),
         vec![
-            (sig_ts - 8 * HOUR_MS, -0.00020),
-            (sig_ts, -0.00020),
+            (sig_ts - 7 * HOUR_MS, -0.00020),
+            (sig_ts + HOUR_MS, -0.00020),
         ],
     );
 
@@ -109,9 +112,11 @@ fn squeeze_filters_commodities_4h_interval_and_runs_full_ema24_lifecycle() {
     classes.insert("FASTUSDT".into(), "crypto".into());
     classes.insert("XAUUSDT".into(), "commodity".into());
 
-    // Signal bar 360: enters ONLY SOLUSDT
+    // Signal bar 360: enters ONLY SOLUSDT and captures its +13ms bar-close funding rate (-2.0bp)
     st.process_closed_bar_with_opts(sig_ts, &bars_map, &fund_map, &classes, None, true);
     assert!(st.positions.contains_key("SOLUSDT"), "SOLUSDT should enter");
+    assert!((st.positions["SOLUSDT"].entry_funding_bp - (-2.0)).abs() < 1e-9);
+    assert_eq!(st.positions["SOLUSDT"].funding_interval_h, 8);
     assert!(!st.positions.contains_key("FASTUSDT"), "4h-interval coin must be blocked");
     assert!(!st.positions.contains_key("XAUUSDT"), "commodity must be excluded");
     assert_eq!(st.funnel.interval_blocked, 1);
@@ -120,8 +125,8 @@ fn squeeze_filters_commodities_4h_interval_and_runs_full_ema24_lifecycle() {
     st.process_closed_bar_with_opts(sig_ts + HOUR_MS, &bars_map, &fund_map, &classes, None, true);
     assert_eq!(st.positions["SOLUSDT"].funding_usd, 0.0, "no phantom entry-bar funding");
 
-    // Advance bars 362..367: accrues real -2.5bp funding at bar 364, then closes on EMA24 at bar 367
-    for step in 2..=7i64 {
+    // Advance bars 362..=370: accrues real -2.5bp funding at sig_ts + 9h, then closes on EMA24 at bar 370
+    for step in 2..=10i64 {
         st.process_closed_bar_with_opts(sig_ts + step * HOUR_MS, &bars_map, &fund_map, &classes, None, true);
     }
     assert!(st.positions.is_empty(), "SOLUSDT should exit via EMA24 after >=6 bars");
