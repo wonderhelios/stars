@@ -2,8 +2,9 @@
 
 use super::{
     binance::{parse_symbol_filter, SymbolFilter},
-    classify_binance_contract, compute_indicators, live_exec, now_ms, Bar1h, BtcRegime,
-    LimitOcoState, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS, FAPI_BASE_DEFAULT, HOUR_MS,
+    classify_binance_contract, compute_indicators, live_exec, now_ms,
+    signals::build_btc_regime,
+    Bar1h, LimitOcoState, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS, FAPI_BASE_DEFAULT, HOUR_MS,
     MAX_BARS_CACHE,
 };
 use anyhow::{Context, Result};
@@ -475,27 +476,7 @@ pub async fn step_once(
                     let fev = funding_by_sym.get("BTCUSDT").map(|v| v.as_slice()).unwrap_or(&[]);
                     let ind = compute_indicators(btc_b, fev, state.config.split_jump_pct, state.config.split_block_hours);
                     let bi = btc_b.len() - 1;
-                    let bp = btc_b[bi].close;
-                    let e168 = ind.ema168[bi];
-                    let e336 = ind.ema336[bi];
-                    let bull_ok = bp > e168 && bp > e336;
-                    let short_ok = bp < e168;
-                    state.btc_regime = BtcRegime {
-                        bar_ts: btc_b[bi].open_time_ms,
-                        price: bp,
-                        ema168: e168,
-                        ema336: e336,
-                        bull_ok,
-                        short_ok,
-                        funding_rate: ind.last_funding[bi],
-                        label: if bull_ok {
-                            "多头趋势 (A多允许)".into()
-                        } else if short_ok {
-                            "空头趋势 (A空+B空活跃)".into()
-                        } else {
-                            "震荡过渡 (仅B空/观望)".into()
-                        },
-                    };
+                    state.btc_regime = build_btc_regime(btc_b, &ind, bi, btc_b[bi].open_time_ms, &state.config);
                 }
                 state.process_intrabar_marks(&mark_prices, &cache.eligible, now);
             } else {

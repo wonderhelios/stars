@@ -1,8 +1,8 @@
 //! Offline-testable Limit-OCO shadow ledger & 60s intrabar execution state machine.
 
-use super::signals::{compute_indicators, detect_sleeve_a, detect_sleeve_b, SeriesIndicators};
+use super::signals::{build_btc_regime, compute_indicators, detect_sleeve_a, detect_sleeve_b, SeriesIndicators};
 use super::{
-    Bar1h, BtcRegime, ClosedTrade, LimitOcoState, OpenPosition, PendingOrder, SignalOrder,
+    Bar1h, ClosedTrade, LimitOcoState, OpenPosition, PendingOrder, SignalOrder,
     SleeveStat, UniversePreviewRow, COMMODITY_SYMBOLS, DAY_MS, HOUR_MS,
 };
 use std::collections::HashMap;
@@ -362,27 +362,7 @@ impl LimitOcoState {
             self.last_bar_ms = bar_ts;
             return;
         };
-        let btc_p = btc_bars[*btc_idx].close;
-        let btc_e168 = btc_ind.ema168[*btc_idx];
-        let btc_e336 = btc_ind.ema336[*btc_idx];
-        let bull_ok = btc_p > btc_e168 && btc_p > btc_e336;
-        let short_ok = btc_p < btc_e168;
-        let btc_ctx = BtcRegime {
-            bar_ts,
-            price: btc_p,
-            ema168: btc_e168,
-            ema336: btc_e336,
-            bull_ok,
-            short_ok,
-            funding_rate: btc_ind.last_funding[*btc_idx],
-            label: if bull_ok {
-                "多头趋势 (A多允许)".into()
-            } else if short_ok {
-                "空头趋势 (A空+B空活跃)".into()
-            } else {
-                "震荡过渡 (仅B空/观望)".into()
-            },
-        };
+        let btc_ctx = build_btc_regime(btc_bars, btc_ind, *btc_idx, bar_ts, &self.config);
         self.btc_regime = btc_ctx.clone();
 
         // 1. Manage existing positions: Funding -> SL -> TP -> Time-Stop
@@ -654,6 +634,7 @@ impl LimitOcoState {
                         match tag {
                             "a_vol_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_vol_blocked += 1; }
                             "a_btc_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_btc_blocked += 1; }
+                            "a_crash_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_crash_blocked += 1; }
                             "a_fund_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_fund_blocked += 1; }
                             "a_sl_rejected" => { self.funnel.a_raw_cross += 1; self.funnel.a_sl_rejected += 1; }
                             "ok" => { self.funnel.a_raw_cross += 1; }
@@ -819,27 +800,7 @@ impl LimitOcoState {
         }
 
         let btc_ctx = if let Some((btc_bars, btc_ind, bi)) = sliced.get("BTCUSDT") {
-            let bp = btc_bars[*bi].close;
-            let e168 = btc_ind.ema168[*bi];
-            let e336 = btc_ind.ema336[*bi];
-            let bull_ok = bp > e168 && bp > e336;
-            let short_ok = bp < e168;
-            BtcRegime {
-                bar_ts,
-                price: bp,
-                ema168: e168,
-                ema336: e336,
-                bull_ok,
-                short_ok,
-                funding_rate: btc_ind.last_funding[*bi],
-                label: if bull_ok {
-                    "多头趋势 (A多允许)".into()
-                } else if short_ok {
-                    "空头趋势 (A空+B空活跃)".into()
-                } else {
-                    "震荡过渡 (仅B空/观望)".into()
-                },
-            }
+            build_btc_regime(btc_bars, btc_ind, *bi, bar_ts, &self.config)
         } else {
             self.btc_regime.clone()
         };
@@ -908,6 +869,7 @@ impl LimitOcoState {
                     match tag {
                         "a_vol_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_vol_blocked += 1; }
                         "a_btc_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_btc_blocked += 1; }
+                        "a_crash_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_crash_blocked += 1; }
                         "a_fund_blocked" => { self.funnel.a_raw_cross += 1; self.funnel.a_fund_blocked += 1; }
                         "a_sl_rejected" => { self.funnel.a_raw_cross += 1; self.funnel.a_sl_rejected += 1; }
                         "ok" => { self.funnel.a_raw_cross += 1; }

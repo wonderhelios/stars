@@ -374,7 +374,7 @@ export function createLimitOcoView() {
     const allTrades = (d.trades || []).slice().reverse();
     const eventsAll = (d.events || []).slice().reverse();
     const presets = d.tier_presets || [];
-    const btcPillCls = btc.bull_ok ? "pos" : btc.short_ok ? "neg" : "warn";
+    const btcPillCls = btc.bull_ok ? "pos" : btc.crash_guard_active ? "warn" : btc.short_ok ? "neg" : "warn";
     const eqBase = cfg.compounding !== false ? (Number(d.equity) || Number(d.capital) || 10000) : (Number(d.capital) || 10000);
     const oneR = eqBase * (Number(cfg.risk_per_trade) || 0.008);
 
@@ -471,8 +471,12 @@ export function createLimitOcoView() {
             </div>
             <div class="ap-kv-rows">
               <div class="ap-kv">
-                <span class="k">BTC 现价 / EMA168</span>
-                <span class="v">${btc.price ? fmtUsd(btc.price, 0) : "—"} / ${btc.ema168 ? fmtUsd(btc.ema168, 0) : "—"}</span>
+                <span class="k">BTC 现价 / 24h</span>
+                <span class="v">${btc.price ? fmtUsd(btc.price, 0) : "—"} · <b class="${signCls(btc.ret24h)}">${btc.price ? fmtPct((btc.ret24h || 0) * 100, 2, true) : "—"}</b></span>
+              </div>
+              <div class="ap-kv">
+                <span class="k">BTC EMA168 / 336</span>
+                <span class="v">${btc.ema168 ? fmtUsd(btc.ema168, 0) : "—"} / ${btc.ema336 ? fmtUsd(btc.ema336, 0) : "—"}</span>
               </div>
               <div class="ap-kv">
                 <span class="k">当前杠杆 / 槽位</span>
@@ -614,7 +618,7 @@ export function createLimitOcoView() {
         <div class="ap-funnel-tile"><span>A 信号/挂单</span><strong>${fn.a_raw_cross || 0}/${fn.a_placed || 0}</strong></div>
         <div class="ap-funnel-tile"><span>B 信号/挂单</span><strong>${fn.b_raw_rip || 0}/${fn.b_placed || 0}</strong></div>
         <div class="ap-funnel-tile"><span>成交/撤单</span><strong>${fn.filled || 0}/${(fn.expired || 0) + (fn.runaway || 0)}</strong></div>
-        <div class="ap-funnel-tile"><span>BTC 拦截</span><strong>${fn.a_btc_blocked || 0}</strong></div>
+        <div class="ap-funnel-tile"><span>BTC/防追空</span><strong>${fn.a_btc_blocked || 0}/${fn.a_crash_blocked || 0}</strong></div>
         <div class="ap-funnel-tile"><span>费率过滤</span><strong>${(fn.a_fund_blocked || 0) + (fn.b_fund_blocked || 0)}</strong></div>
         <div class="ap-funnel-tile"><span>SL 超限</span><strong>${(fn.a_sl_rejected || 0) + (fn.b_sl_rejected || 0)}</strong></div>
         <div class="ap-funnel-tile"><span>冷却中</span><strong>${Object.keys(d.cooldowns || {}).length}</strong></div>

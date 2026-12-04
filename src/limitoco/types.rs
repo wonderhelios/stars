@@ -96,6 +96,7 @@ fn d_max_sl() -> f64 { 0.14 }
 fn d_b_max_sl() -> f64 { 0.20 }
 fn d_cooldown() -> i64 { 72 }
 fn d_daily_loss_r() -> f64 { 6.0 }
+fn d_btc_crash_guard_pct() -> f64 { 0.06 }
 fn d_b_pend_runaway_frac() -> f64 { 0.60 }
 fn d_top_n() -> usize { 80 }
 fn d_min_vol() -> f64 { 15_000_000.0 }
@@ -147,6 +148,9 @@ pub struct LimitOcoConfig {
     pub cooldown_hours: i64,
     #[serde(default = "d_daily_loss_r")]
     pub daily_loss_limit_r: f64,
+    /// BTC 24h 暴跌防地板追空守卫阈值（默认 0.06 即 -6%；设为 0 关闭）。
+    #[serde(default = "d_btc_crash_guard_pct")]
+    pub btc_crash_guard_pct: f64,
     /// Sleeve B 挂单半途跑飞撤单阈值（占 TP 距离比例，默认 0.60；Sleeve A 固定 1.0）。
     #[serde(default = "d_b_pend_runaway_frac")]
     pub b_pend_runaway_frac: f64,
@@ -197,6 +201,7 @@ impl Default for LimitOcoConfig {
             b_max_sl_pct: d_b_max_sl(),
             cooldown_hours: d_cooldown(),
             daily_loss_limit_r: d_daily_loss_r(),
+            btc_crash_guard_pct: d_btc_crash_guard_pct(),
             b_pend_runaway_frac: d_b_pend_runaway_frac(),
             top_n_liquid: d_top_n(),
             min_daily_vol_usd: d_min_vol(),
@@ -268,6 +273,10 @@ impl LimitOcoConfig {
             self.b_max_sl_pct = d_b_max_sl();
         }
         self.b_max_sl_pct = self.b_max_sl_pct.clamp(0.06, 0.30);
+        if !self.btc_crash_guard_pct.is_finite() || self.btc_crash_guard_pct < 0.0 {
+            self.btc_crash_guard_pct = d_btc_crash_guard_pct();
+        }
+        self.btc_crash_guard_pct = self.btc_crash_guard_pct.clamp(0.0, 0.50);
         self.cooldown_hours = self.cooldown_hours.clamp(0, 240);
         self.daily_loss_limit_r = self.daily_loss_limit_r.clamp(0.0, 20.0);
         if !self.b_pend_runaway_frac.is_finite() || self.b_pend_runaway_frac <= 0.0 {
@@ -303,6 +312,10 @@ pub struct BtcRegime {
     pub ema336: f64,
     pub bull_ok: bool,
     pub short_ok: bool,
+    #[serde(default)]
+    pub ret24h: f64,
+    #[serde(default)]
+    pub crash_guard_active: bool,
     pub funding_rate: f64,
     pub label: String,
 }
@@ -446,6 +459,8 @@ pub struct SignalFunnel {
     pub a_raw_cross: u64,
     pub a_vol_blocked: u64,
     pub a_btc_blocked: u64,
+    #[serde(default)]
+    pub a_crash_blocked: u64,
     pub a_fund_blocked: u64,
     pub a_sl_rejected: u64,
     pub a_placed: u64,

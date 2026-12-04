@@ -134,8 +134,7 @@ mod tests {
             ema336: 98_000.0,
             bull_ok: false,
             short_ok: false,
-            funding_rate: 0.0,
-            label: String::new(),
+            ..Default::default()
         };
         let (sig_blk, tag_blk) = detect_sleeve_a("ETHUSDT", &bars, &ind, last_idx, &btc_chop, &cfg);
         assert!(sig_blk.is_none());
@@ -162,6 +161,57 @@ mod tests {
         let sb = sig_b.unwrap();
         assert_eq!(sb.side, -1);
         assert!((sb.tp_pct / sb.sl_pct - 0.40).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sleeve_a_btc_24h_crash_guard_blocks_floor_shorts_at_minus_6pct() {
+        use super::super::signals::build_btc_regime;
+
+        // Legacy config JSON without `btc_crash_guard_pct` must default to 0.06 (-6%).
+        let legacy: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live"}"#).unwrap();
+        assert!((legacy.btc_crash_guard_pct - 0.06).abs() < 1e-12);
+
+        let cfg = LimitOcoConfig::default();
+        let t0 = 1_735_689_600_000i64;
+
+        // Build a clean 7d-low breakdown bar for XMRUSDT with positive funding (+4bp)
+        let mut xmr_closes = vec![100.0; 360];
+        xmr_closes.push(94.0);
+        let mut xmr_bars = make_bars(&xmr_closes, 0.008, 2_000_000.0, t0);
+        let last = xmr_bars.len() - 1;
+        xmr_bars[last].quote_volume = 5_000_000.0; // 2.5x volume
+        let xmr_ind = compute_indicators(&xmr_bars, &[(t0, 0.0004)], 0.35, 72);
+
+        // Case 1: BTC downtrend with moderate 24h drop (-4.5%) -> guard OFF, Sleeve A Short ALLOWED
+        let mut btc_mod = vec![60_000.0; 361];
+        for i in 0..24 {
+            let frac = (i + 1) as f64 / 24.0;
+            btc_mod[337 + i] = 60_000.0 * (1.0 - 0.045 * frac);
+        }
+        let btc_mod_bars = make_bars(&btc_mod, 0.004, 100_000_000.0, t0);
+        let btc_mod_ind = compute_indicators(&btc_mod_bars, &[], 0.35, 72);
+        let reg_mod = build_btc_regime(&btc_mod_bars, &btc_mod_ind, last, btc_mod_bars[last].open_time_ms, &cfg);
+        assert!(reg_mod.short_ok);
+        assert!(!reg_mod.crash_guard_active);
+        let (sig_ok, tag_ok) = detect_sleeve_a("XMRUSDT", &xmr_bars, &xmr_ind, last, &reg_mod, &cfg);
+        assert_eq!(tag_ok, "ok");
+        assert_eq!(sig_ok.unwrap().side, -1);
+
+        // Case 2: BTC systemic panic crash (-6.5% in 24h) -> guard ACTIVE, Sleeve A floor short BLOCKED
+        let mut btc_crash = vec![60_000.0; 361];
+        for i in 0..24 {
+            let frac = (i + 1) as f64 / 24.0;
+            btc_crash[337 + i] = 60_000.0 * (1.0 - 0.065 * frac);
+        }
+        let btc_crash_bars = make_bars(&btc_crash, 0.004, 100_000_000.0, t0);
+        let btc_crash_ind = compute_indicators(&btc_crash_bars, &[], 0.35, 72);
+        let reg_crash = build_btc_regime(&btc_crash_bars, &btc_crash_ind, last, btc_crash_bars[last].open_time_ms, &cfg);
+        assert!(reg_crash.short_ok);
+        assert!(reg_crash.crash_guard_active);
+        assert!(reg_crash.label.contains("暴跌防追空"));
+        let (sig_blk, tag_blk) = detect_sleeve_a("XMRUSDT", &xmr_bars, &xmr_ind, last, &reg_crash, &cfg);
+        assert!(sig_blk.is_none());
+        assert_eq!(tag_blk, "a_crash_blocked");
     }
 
     #[test]

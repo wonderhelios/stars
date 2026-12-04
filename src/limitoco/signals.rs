@@ -223,6 +223,47 @@ pub fn compute_indicators(
     }
 }
 
+pub(crate) fn build_btc_regime(
+    bars: &[Bar1h],
+    ind: &SeriesIndicators,
+    idx: usize,
+    bar_ts: i64,
+    cfg: &LimitOcoConfig,
+) -> BtcRegime {
+    let price = bars[idx].close;
+    let ema168 = ind.ema168[idx];
+    let ema336 = ind.ema336[idx];
+    let bull_ok = price > ema168 && price > ema336;
+    let short_ok = price < ema168;
+    let ret24h = if idx >= 24 && bars[idx - 24].close > 1e-12 {
+        price / bars[idx - 24].close - 1.0
+    } else {
+        0.0
+    };
+    let crash_guard_active = cfg.btc_crash_guard_pct > 0.0 && ret24h <= -cfg.btc_crash_guard_pct;
+    let label = if bull_ok {
+        "多头趋势 (A多允许)".into()
+    } else if short_ok && crash_guard_active {
+        format!("暴跌防追空 (BTC24h {:+.1}% · A空暂停)", ret24h * 100.0)
+    } else if short_ok {
+        "空头趋势 (A空+B空活跃)".into()
+    } else {
+        "震荡过渡 (仅B空/观望)".into()
+    };
+    BtcRegime {
+        bar_ts,
+        price,
+        ema168,
+        ema336,
+        bull_ok,
+        short_ok,
+        ret24h,
+        crash_guard_active,
+        funding_rate: ind.last_funding[idx],
+        label,
+    }
+}
+
 pub fn detect_sleeve_a(
     symbol: &str,
     bars: &[Bar1h],
@@ -283,6 +324,9 @@ pub fn detect_sleeve_a(
     }
     if side == -1 && !btc.short_ok {
         return (None, "a_btc_blocked");
+    }
+    if side == -1 && btc.crash_guard_active {
+        return (None, "a_crash_blocked");
     }
     let fr = ind.last_funding[idx];
     if side == 1 && fr > 0.00005 {
