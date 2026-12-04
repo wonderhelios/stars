@@ -297,9 +297,9 @@ pub(super) async fn limitoco_start(State(state): State<AppState>) -> Response {
             "",
             "",
             if is_live {
-                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.1)".into()
+                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.2)".into()
             } else {
-                "启动 Limit-OCO V2.1 影子引擎".into()
+                "启动 Limit-OCO V2.2 影子引擎".into()
             },
         );
         let p = state.active_path(&guard.config.mode);

@@ -640,7 +640,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V2.1 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                "初始化 Limit-OCO V2.2 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,
