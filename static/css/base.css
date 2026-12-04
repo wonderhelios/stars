@@ -444,9 +444,15 @@ html, body {
 }
 .pm-mob-item.active { color: var(--blue); font-weight: 600; }
 
+@media (max-width: 1080px) {
+  .pm-countdown { display: none; }
+  .pm-fresh { display: none; }
+}
+
 @media (max-width: 880px) {
   .pm-tabs { display: none; }
   .pm-countdown { display: none; }
+  .pm-fresh { display: none; }
   .pm-nav-inner { padding: 0 14px; gap: 10px; }
   .pm-nav-left { gap: 10px; }
   .pm-brand-ver { display: none; }
@@ -455,4 +461,30 @@ html, body {
   .pm-footer { padding: 16px 16px 86px; flex-direction: column; gap: 4px; }
   .pm-mobile-nav { display: grid; }
   .pm-toast-stack { bottom: 78px; right: 14px; left: 14px; max-width: none; }
+}
+
+@media (max-width: 640px) {
+  .pm-nav { height: auto; }
+  .pm-nav-inner {
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    row-gap: 9px;
+    column-gap: 8px;
+  }
+  .pm-nav-left { display: contents; }
+  .pm-brand { order: 1; }
+  .pm-nav-right { order: 2; gap: 6px; margin-left: auto; }
+  .pm-mode-badge { padding: 3px 8px; font-size: 11px; }
+  .pm-strat-switch {
+    order: 3;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .pm-strat-switch button {
+    width: 100%;
+    text-align: center;
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
 }

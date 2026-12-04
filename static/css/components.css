@@ -150,6 +150,7 @@
   letter-spacing: -0.03em;
   line-height: 1.15;
   margin-top: 4px;
+  white-space: nowrap;
 }
 .ap-chart-box {
   position: relative;
@@ -813,6 +814,9 @@
   .feed-item { grid-template-columns: 88px 66px minmax(0, 1fr); padding: 11px 16px; }
 }
 @media (max-width: 520px) {
+  .ap-chart-head { flex-wrap: wrap; align-items: center; gap: 8px; }
+  .ap-chart-val { font-size: 24px; }
+  .ap-seg button { padding: 4px 9px; font-size: 11px; }
   .ap-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ap-market-grid { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
