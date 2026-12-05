@@ -1,5 +1,6 @@
 /* Apple Pro Flagship Design Tokens — Default: OLED Pure Black (#000000), Optional: Crisp Pure White (#FFFFFF) */
 :root {
+  color-scheme: dark;
   --bg: #000000;
   --nav-bg: rgba(0, 0, 0, 0.78);
   --surface: #111113;
@@ -62,6 +63,7 @@
 
 /* Optional Crisp Pure White Theme (Zero muddy gray!) */
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #ffffff;
   --nav-bg: rgba(255, 255, 255, 0.84);
   --surface: #ffffff;

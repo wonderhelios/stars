@@ -63,18 +63,28 @@ document.querySelectorAll("#pm-top-tabs [data-tab], #pm-mobile-nav [data-tab]").
 });
 
 // Theme toggle: default Apple Pro OLED Black (#000000), optional Crisp Pure White (#FFFFFF)
-const savedTheme = localStorage.getItem("stars_theme") || "dark";
-if (savedTheme === "light") document.documentElement.dataset.theme = "light";
+function applyTheme(theme) {
+  const isLight = theme === "light";
+  if (isLight) {
+    document.documentElement.dataset.theme = "light";
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+  // Replace <meta name="theme-color"> node so iOS Safari immediately re-tints top status bar & bottom chrome
+  document.querySelectorAll('meta[name="theme-color"]').forEach((el) => el.remove());
+  const meta = document.createElement("meta");
+  meta.name = "theme-color";
+  meta.id = "meta-theme-color";
+  meta.content = isLight ? "#ffffff" : "#000000";
+  document.head.appendChild(meta);
+}
+
+applyTheme(localStorage.getItem("stars_theme") || "dark");
 
 document.getElementById("btn-theme")?.addEventListener("click", () => {
-  const isLight = document.documentElement.dataset.theme === "light";
-  if (isLight) {
-    delete document.documentElement.dataset.theme;
-    localStorage.setItem("stars_theme", "dark");
-  } else {
-    document.documentElement.dataset.theme = "light";
-    localStorage.setItem("stars_theme", "light");
-  }
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  localStorage.setItem("stars_theme", next);
+  applyTheme(next);
   currentView().refresh().catch(() => {});
 });
 

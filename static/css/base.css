@@ -425,6 +425,7 @@ html, body {
   z-index: 40;
   background: var(--nav-bg);
   backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
   border-top: 1px solid var(--border);
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
   grid-template-columns: repeat(3, 1fr);
