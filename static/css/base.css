@@ -26,6 +26,7 @@ html, body {
 
 .pm-shell {
   min-height: 100vh;
+  background: var(--bg);
   display: flex;
   flex-direction: column;
 }
@@ -415,7 +416,7 @@ html, body {
 .pm-toast.neg { border-left: 3px solid #ff453a; }
 .pm-toast.info { border-left: 3px solid #0a84ff; }
 
-/* Mobile Frosted Bottom Tab Bar */
+/* Mobile Solid Bottom Tab Bar (opaque var(--bg) so iOS 26 Safari Liquid Glass edge sampler never falls back to white) */
 .pm-mobile-nav {
   display: none;
   position: fixed;
@@ -423,9 +424,7 @@ html, body {
   right: 0;
   bottom: 0;
   z-index: 40;
-  background: var(--nav-bg);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  background: var(--bg);
   border-top: 1px solid var(--border);
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
   grid-template-columns: repeat(3, 1fr);
@@ -451,6 +450,11 @@ html, body {
 }
 
 @media (max-width: 880px) {
+  .pm-nav {
+    background: var(--bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   .pm-tabs { display: none; }
   .pm-countdown { display: none; }
   .pm-fresh { display: none; }
