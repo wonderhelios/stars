@@ -63,20 +63,23 @@ document.querySelectorAll("#pm-top-tabs [data-tab], #pm-mobile-nav [data-tab]").
 });
 
 // Theme toggle: default Apple Pro OLED Black (#000000), optional Crisp Pure White (#FFFFFF)
+const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
 function applyTheme(theme) {
   const isLight = theme === "light";
+  const bg = isLight ? "#ffffff" : "#000000";
   if (isLight) {
     document.documentElement.dataset.theme = "light";
   } else {
     delete document.documentElement.dataset.theme;
   }
-  // Replace <meta name="theme-color"> node so iOS Safari immediately re-tints top status bar & bottom chrome
-  document.querySelectorAll('meta[name="theme-color"]').forEach((el) => el.remove());
-  const meta = document.createElement("meta");
-  meta.name = "theme-color";
-  meta.id = "meta-theme-color";
-  meta.content = isLight ? "#ffffff" : "#000000";
-  document.head.appendChild(meta);
+  document.documentElement.style.backgroundColor = bg;
+  if (document.body) document.body.style.backgroundColor = bg;
+  const mt = document.getElementById("meta-theme-color");
+  if (mt) mt.setAttribute("content", bg);
+  const mc = document.getElementById("meta-color-scheme");
+  if (mc) mc.setAttribute("content", isLight ? "light" : "dark");
 }
 
 applyTheme(localStorage.getItem("stars_theme") || "dark");
@@ -85,6 +88,12 @@ document.getElementById("btn-theme")?.addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
   localStorage.setItem("stars_theme", next);
   applyTheme(next);
+  // iOS Safari (esp. iOS 26 Liquid Glass) locks top status bar & bottom bar tint to initial load;
+  // reloading preserves strategy/tab via URL hash and guarantees native chrome matches immediately.
+  if (isIOS) {
+    location.reload();
+    return;
+  }
   currentView().refresh().catch(() => {});
 });
 
