@@ -330,6 +330,21 @@ pub struct UniversePreviewRow {
     pub is_commodity: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CandidateRadarRow {
+    pub sleeve: String,
+    pub symbol: String,
+    pub side: i8,
+    pub price: f64,
+    pub trigger_px: f64,
+    pub gap_pct: f64,
+    pub metric_label: String,
+    pub funding_bp: f64,
+    /// `"ready"` (all gates passed) | `"near"` (approaching trigger) | `"blocked"` (gated by risk/filter)
+    pub status: String,
+    pub blocker: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct UniverseInfo {
     pub total_perps: usize,
@@ -337,6 +352,12 @@ pub struct UniverseInfo {
     pub eligible_count: usize,
     pub liquid_count: usize,
     pub top80_preview: Vec<UniversePreviewRow>,
+    #[serde(default)]
+    pub radar: Vec<CandidateRadarRow>,
+    #[serde(default)]
+    pub radar_ready_count: usize,
+    #[serde(default)]
+    pub radar_near_count: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

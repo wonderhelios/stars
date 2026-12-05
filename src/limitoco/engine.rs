@@ -1,6 +1,9 @@
 //! Offline-testable Limit-OCO shadow ledger & 60s intrabar execution state machine.
 
-use super::signals::{build_btc_regime, compute_indicators, detect_sleeve_a, detect_sleeve_b, SeriesIndicators};
+use super::signals::{
+    build_btc_regime, build_candidate_radar, compute_indicators, detect_sleeve_a, detect_sleeve_b,
+    SeriesIndicators,
+};
 use super::{
     Bar1h, ClosedTrade, LimitOcoState, OpenPosition, PendingOrder, SignalOrder,
     SleeveStat, UniversePreviewRow, COMMODITY_SYMBOLS, DAY_MS, HOUR_MS,
@@ -608,8 +611,21 @@ impl LimitOcoState {
                 });
             }
         }
+        let (radar, radar_ready, radar_near) = build_candidate_radar(
+            &top_liquid,
+            &sliced,
+            &btc_ctx,
+            &self.config,
+            &self.positions,
+            &self.pending,
+            &self.cooldowns,
+            bar_close_ms,
+        );
         self.universe.liquid_count = top_liquid.len();
         self.universe.top80_preview = preview;
+        self.universe.radar = radar;
+        self.universe.radar_ready_count = radar_ready;
+        self.universe.radar_near_count = radar_near;
         self.funnel.bars_scanned += top_liquid.len() as u64;
 
         if !allow_new_signals {
@@ -836,8 +852,21 @@ impl LimitOcoState {
                 });
             }
         }
+        let (radar, radar_ready, radar_near) = build_candidate_radar(
+            &top_liquid,
+            &sliced,
+            &btc_ctx,
+            &self.config,
+            &self.positions,
+            &self.pending,
+            &self.cooldowns,
+            bar_close_ms,
+        );
         self.universe.liquid_count = top_liquid.len();
         self.universe.top80_preview = preview;
+        self.universe.radar = radar;
+        self.universe.radar_ready_count = radar_ready;
+        self.universe.radar_near_count = radar_near;
         self.funnel.bars_scanned += top_liquid.len() as u64;
 
         let mut out = Vec::new();

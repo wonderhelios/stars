@@ -768,10 +768,15 @@ async fn reconcile_live(
             let _ = binance.cancel_order(&sym, oid).await;
         }
         let slv_pos_n = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
-        let slv_max = if pend.sleeve == "A" {
-            state.config.sleeve_a_max_pos
+        let slv_same_n = state
+            .positions
+            .values()
+            .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
+            .count();
+        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
+            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
         } else {
-            state.config.sleeve_b_max_pos
+            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
         };
         state.log_event(
             ts_ms,
@@ -779,14 +784,16 @@ async fn reconcile_live(
             &sym,
             &pend.sleeve,
             format!(
-                "[{}] {} 实盘槽位收缩（总 {}/{} · 策略{} {}/{}），自动撤销多余挂单",
+                "[{}] {} 实盘槽位收缩（总 {}/{} · 策略{} {}/{} · 同向 {}/{}），自动撤销多余挂单",
                 pend.sleeve,
                 sym,
                 state.positions.len(),
                 state.config.max_total_positions,
                 pend.sleeve,
                 slv_pos_n,
-                slv_max
+                slv_max,
+                slv_same_n,
+                slv_ss_max
             ),
         );
     }

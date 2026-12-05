@@ -1,7 +1,7 @@
 //! Contract classification, strictly causal indicators, and Sleeve A / B signal detectors.
 
 use super::{
-    Bar1h, BtcRegime, LimitOcoConfig, SignalOrder, COMMODITY_SYMBOLS, HOUR_MS,
+    Bar1h, BtcRegime, CandidateRadarRow, LimitOcoConfig, SignalOrder, COMMODITY_SYMBOLS, HOUR_MS,
     STABLE_OR_FX_EXCLUDED, US_STOCK_SYMBOLS,
 };
 use serde_json::Value;
@@ -447,5 +447,211 @@ pub fn detect_sleeve_b(
         }),
         "ok",
     )
+}
+
+/// Build the Top-N candidate radar snapshot for both Sleeve A (within 3% of 7d breakout)
+/// and Sleeve B (bear bounce `>= +3%` over 72h approaching `+6%` & `RSI2 >= 90`).
+/// Returns `(rows, ready_count, near_count)`.
+pub(crate) fn build_candidate_radar(
+    top_liquid: &[String],
+    sliced: &std::collections::HashMap<String, (&[Bar1h], SeriesIndicators, usize)>,
+    btc: &BtcRegime,
+    cfg: &LimitOcoConfig,
+    open_syms: &std::collections::BTreeMap<String, super::OpenPosition>,
+    pend_syms: &std::collections::BTreeMap<String, super::PendingOrder>,
+    cooldowns: &std::collections::BTreeMap<String, i64>,
+    bar_close_ms: i64,
+) -> (Vec<CandidateRadarRow>, usize, usize) {
+    const A_LOOKBACK: usize = 168;
+    const A_GAP_MAX_PCT: f64 = 3.0;
+    const B_RET72_WATCH: f64 = 0.03;
+
+    let mut rows: Vec<CandidateRadarRow> = Vec::new();
+
+    for sym in top_liquid {
+        if open_syms.contains_key(sym) || pend_syms.contains_key(sym) {
+            continue;
+        }
+        let Some((bars, ind, idx)) = sliced.get(sym) else {
+            continue;
+        };
+        let i = *idx;
+        if i < 340 || i >= bars.len() || ind.split_block[i] {
+            continue;
+        }
+        let cl = bars[i].close;
+        let atr = ind.atr24[i];
+        let avg_qv = ind.avg_qv24[i - 1];
+        if cl <= 0.0 || atr <= 0.0 || avg_qv <= 0.0 {
+            continue;
+        }
+        let fr = ind.last_funding[i];
+        let fr_bp = (fr * 10_000.0 * 100.0).round() / 100.0;
+        let vol_ratio = bars[i].quote_volume / avg_qv;
+
+        // 1. Sleeve A (7d breakout long / short)
+        if cfg.enabled_a {
+            let mut prev_hi = f64::NEG_INFINITY;
+            let mut prev_lo = f64::INFINITY;
+            for b in &bars[(i - A_LOOKBACK)..i] {
+                if b.high > prev_hi {
+                    prev_hi = b.high;
+                }
+                if b.low < prev_lo {
+                    prev_lo = b.low;
+                }
+            }
+            let ema168 = ind.ema168[i];
+            let ema336 = ind.ema336[i];
+            let a_cd = cooldowns.get(&format!("A:{sym}")).copied().unwrap_or(0) > bar_close_ms;
+
+            // A Long candidate
+            if cl > ema168 && cl > ema336 && prev_hi > 0.0 {
+                let gap_pct = (prev_hi - cl) / cl * 100.0;
+                if gap_pct <= A_GAP_MAX_PCT {
+                    let lim = cl - 0.15 * atr;
+                    let sl_pct = (2.8 * atr) / lim.max(1e-12);
+                    let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.max_sl_pct;
+                    let (status, blocker) = if a_cd {
+                        ("blocked", "冷却中")
+                    } else if !btc.bull_ok {
+                        ("blocked", "BTC非多头")
+                    } else if fr > 0.00005 {
+                        ("blocked", "费率>0.5bp")
+                    } else if !sl_ok {
+                        ("blocked", "SL超限")
+                    } else if gap_pct > 0.0 {
+                        ("near", "待破7d高")
+                    } else if vol_ratio < 1.3 {
+                        ("blocked", "量比<1.3x")
+                    } else {
+                        ("ready", "已达标")
+                    };
+                    let metric_label = if gap_pct > 0.0 {
+                        format!("距7d高 {:.1}% · 量比 {:.1}x", gap_pct, vol_ratio)
+                    } else {
+                        format!("已破7d高 · 量比 {:.1}x", vol_ratio)
+                    };
+                    rows.push(CandidateRadarRow {
+                        sleeve: "A".into(),
+                        symbol: sym.clone(),
+                        side: 1,
+                        price: cl,
+                        trigger_px: prev_hi,
+                        gap_pct: (gap_pct * 100.0).round() / 100.0,
+                        metric_label,
+                        funding_bp: fr_bp,
+                        status: status.into(),
+                        blocker: blocker.into(),
+                    });
+                }
+            }
+
+            // A Short candidate
+            if cl < ema168 && prev_lo.is_finite() && prev_lo > 0.0 {
+                let gap_pct = (cl - prev_lo) / cl * 100.0;
+                let max_gap = if btc.crash_guard_active { 2.0 } else { A_GAP_MAX_PCT };
+                if gap_pct <= max_gap {
+                    let lim = cl + 0.15 * atr;
+                    let sl_pct = (2.8 * atr) / lim.max(1e-12);
+                    let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.max_sl_pct;
+                    let (status, blocker) = if a_cd {
+                        ("blocked", "冷却中")
+                    } else if btc.crash_guard_active {
+                        ("blocked", "暴跌防追空")
+                    } else if !btc.short_ok {
+                        ("blocked", "BTC非空头")
+                    } else if fr < 0.0 {
+                        ("blocked", "负费率拦")
+                    } else if !sl_ok {
+                        ("blocked", "SL超限")
+                    } else if gap_pct > 0.0 {
+                        ("near", "待破7d低")
+                    } else if vol_ratio < 1.3 {
+                        ("blocked", "量比<1.3x")
+                    } else {
+                        ("ready", "已达标")
+                    };
+                    let metric_label = if gap_pct > 0.0 {
+                        format!("距7d低 {:.1}% · 量比 {:.1}x", gap_pct, vol_ratio)
+                    } else {
+                        format!("已破7d低 · 量比 {:.1}x", vol_ratio)
+                    };
+                    rows.push(CandidateRadarRow {
+                        sleeve: "A".into(),
+                        symbol: sym.clone(),
+                        side: -1,
+                        price: cl,
+                        trigger_px: prev_lo,
+                        gap_pct: (gap_pct * 100.0).round() / 100.0,
+                        metric_label,
+                        funding_bp: fr_bp,
+                        status: status.into(),
+                        blocker: blocker.into(),
+                    });
+                }
+            }
+        }
+
+        // 2. Sleeve B (bear rip short: close < EMA336 & 72h >= +3% approaching +6%)
+        if cfg.enabled_b && cl < ind.ema336[i] {
+            let base_cl = bars[i - 72].close;
+            if base_cl > 1e-12 {
+                let ret72 = cl / base_cl - 1.0;
+                if ret72 >= B_RET72_WATCH {
+                    let gap_pct = (0.06 - ret72) * 100.0;
+                    let rsi2 = ind.rsi2_d[i];
+                    let b_cd = cooldowns.get(&format!("B:{sym}")).copied().unwrap_or(0) > bar_close_ms;
+                    let lim = cl + 0.20 * atr;
+                    let sl_pct = (4.5 * atr) / lim.max(1e-12);
+                    let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.b_max_sl_pct;
+                    let (status, blocker) = if b_cd {
+                        ("blocked", "冷却中".to_string())
+                    } else if fr < 0.0 {
+                        ("blocked", "负费率拦".to_string())
+                    } else if !sl_ok {
+                        ("blocked", "SL超限".to_string())
+                    } else if ret72 < 0.06 {
+                        ("near", "72h待达+6%".to_string())
+                    } else if rsi2 < 90.0 {
+                        let st = if rsi2 >= 75.0 { "near" } else { "blocked" };
+                        (st, format!("RSI2 {:.0}/90", rsi2))
+                    } else {
+                        ("ready", "已达标".to_string())
+                    };
+                    rows.push(CandidateRadarRow {
+                        sleeve: "B".into(),
+                        symbol: sym.clone(),
+                        side: -1,
+                        price: cl,
+                        trigger_px: base_cl * 1.06,
+                        gap_pct: (gap_pct * 100.0).round() / 100.0,
+                        metric_label: format!("72h {:+.1}% · RSI2 {:.0}/90", ret72 * 100.0, rsi2),
+                        funding_bp: fr_bp,
+                        status: status.into(),
+                        blocker,
+                    });
+                }
+            }
+        }
+    }
+
+    let ready_count = rows.iter().filter(|r| r.status == "ready").count();
+    let near_count = rows.iter().filter(|r| r.status == "near").count();
+
+    let rank_of = |s: &str| match s {
+        "ready" => 0u8,
+        "near" => 1u8,
+        _ => 2u8,
+    };
+    rows.sort_by(|a, b| {
+        rank_of(&a.status)
+            .cmp(&rank_of(&b.status))
+            .then_with(|| a.gap_pct.partial_cmp(&b.gap_pct).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.symbol.cmp(&b.symbol))
+    });
+    rows.truncate(16);
+
+    (rows, ready_count, near_count)
 }
 

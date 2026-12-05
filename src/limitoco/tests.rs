@@ -966,4 +966,91 @@ mod tests {
         // Strictly idempotent: calling repair a second time is a no-op
         assert!(apply_repaired_manual_trade(&mut st, 0, &closing, funding_usd).is_none());
     }
+
+    #[test]
+    fn candidate_radar_classifies_near_ready_and_crash_blocked() {
+        use super::signals::build_candidate_radar;
+        use std::collections::BTreeMap;
+
+        let t0 = 1_735_689_600_000i64;
+        let cfg = LimitOcoConfig::default();
+
+        // 1) NEAR_SHORT: downtrend below EMA168, close within ~1% above 7d low -> "near" ("待破7d低")
+        let mut c_near: Vec<f64> = (0..380).map(|i| 120.0 - (i as f64) * 0.08).collect();
+        // Put a 7d low dip at bar 320, then recover slightly so last close is ~1% above prev_lo
+        c_near[320] = 88.5;
+        let last_near = 89.4;
+        c_near[379] = last_near;
+        let b_near = make_bars(&c_near, 0.004, 5_000_000.0, t0);
+        let f_pos = vec![(t0 + 370 * HOUR_MS, 0.0001)];
+        let ind_near = compute_indicators(&b_near, &f_pos, cfg.split_jump_pct, cfg.split_block_hours);
+
+        // 2) RIP_B: downtrend below EMA336, +4.5% bounce over last 72h -> Sleeve B "near" ("72h待达+6%")
+        let mut c_rip: Vec<f64> = (0..380).map(|i| 150.0 - (i as f64) * 0.18).collect();
+        let base72 = c_rip[307];
+        for j in 308..380 {
+            let frac = (j - 307) as f64 / 72.0;
+            c_rip[j] = base72 * (1.0 + 0.045 * frac);
+        }
+        let b_rip = make_bars(&c_rip, 0.004, 5_000_000.0, t0);
+        let ind_rip = compute_indicators(&b_rip, &f_pos, cfg.split_jump_pct, cfg.split_block_hours);
+
+        let top_liquid = vec!["NEARUSDT".to_string(), "RIPUSDT".to_string()];
+        let mut sliced = HashMap::new();
+        sliced.insert("NEARUSDT".to_string(), (b_near.as_slice(), ind_near, 379usize));
+        sliced.insert("RIPUSDT".to_string(), (b_rip.as_slice(), ind_rip, 379usize));
+
+        let open_syms: BTreeMap<String, OpenPosition> = BTreeMap::new();
+        let pend_syms: BTreeMap<String, PendingOrder> = BTreeMap::new();
+        let cooldowns: BTreeMap<String, i64> = BTreeMap::new();
+        let bar_close_ms = t0 + 380 * HOUR_MS;
+
+        // Normal bear BTC regime -> both NEARUSDT (A) and RIPUSDT (B) are "near"
+        let btc_bear = BtcRegime {
+            bar_ts: t0 + 379 * HOUR_MS,
+            price: 50_000.0,
+            ema168: 55_000.0,
+            ema336: 58_000.0,
+            bull_ok: false,
+            short_ok: true,
+            ret24h: -0.02,
+            crash_guard_active: false,
+            funding_rate: 0.0001,
+            label: "空头趋势".into(),
+        };
+        let (rows, ready_n, near_n) = build_candidate_radar(
+            &top_liquid,
+            &sliced,
+            &btc_bear,
+            &cfg,
+            &open_syms,
+            &pend_syms,
+            &cooldowns,
+            bar_close_ms,
+        );
+        assert_eq!(ready_n, 0);
+        assert_eq!(near_n, 2);
+        assert!(rows.iter().any(|r| r.symbol == "NEARUSDT" && r.sleeve == "A" && r.status == "near"));
+        assert!(rows.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "near"));
+
+        // Crash-guarded BTC regime -> NEARUSDT (A) flips to "blocked" ("暴跌防追空"), RIPUSDT (B) stays "near"
+        let btc_crash = BtcRegime {
+            ret24h: -0.14,
+            crash_guard_active: true,
+            ..btc_bear
+        };
+        let (rows2, _ready2, near2) = build_candidate_radar(
+            &top_liquid,
+            &sliced,
+            &btc_crash,
+            &cfg,
+            &open_syms,
+            &pend_syms,
+            &cooldowns,
+            bar_close_ms,
+        );
+        assert_eq!(near2, 1);
+        assert!(rows2.iter().any(|r| r.symbol == "NEARUSDT" && r.status == "blocked" && r.blocker == "暴跌防追空"));
+        assert!(rows2.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "near"));
+    }
 }

@@ -212,6 +212,49 @@ export function createSqueezeView() {
       `;
     }
 
+    if (subTab === "radar") {
+      const openSet = new Set(posList.map((p) => p.symbol));
+      const cands = (data?.universe?.preview || [])
+        .filter((r) => r.qualifies_funding && !openSet.has(r.symbol))
+        .slice()
+        .sort((a, b) => (Number(b.dist_to_hi168_pct) || -999) - (Number(a.dist_to_hi168_pct) || -999))
+        .slice(0, 16);
+      const nearN = cands.filter((r) => (Number(r.dist_to_hi168_pct) || -999) >= -10.0).length;
+      return `
+        <div class="ap-filter-bar">
+          <span class="ap-cost-summary">
+            <span>合格 8h 负费率标的 <b>${data?.universe?.neg_funding_8h_count || 0}</b> 个</span>
+            <span class="sep">·</span>
+            <span>逼近 7d 新高 (≤10%) <b class="${nearN > 0 ? "pos" : ""}">${nearN}</b> 个</span>
+          </span>
+          <span class="mono muted" style="font-size:12px">按距 7d 新高排序</span>
+        </div>
+        ${cands.length ? `
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>标的</th><th class="num">现价</th><th class="num">24h 涨跌</th><th class="num">距 7d 新高</th><th class="num">资金费率</th><th>状态</th></tr></thead>
+              <tbody>
+                ${cands.map((r) => {
+                  const dist = Number(r.dist_to_hi168_pct) || 0;
+                  const isNear = dist >= -10.0;
+                  return `
+                    <tr>
+                      <td><span class="pill blue">${r.funding_interval_h || 8}h</span> <b>${esc(r.symbol.replace("USDT", ""))}</b></td>
+                      <td class="num">${fmtPx(r.price)}</td>
+                      <td class="num ${signCls(r.ret24h)}">${fmtPct(r.ret24h, 1, true)}</td>
+                      <td class="num ${isNear ? "pos" : "muted"}"><b>${fmtPct(dist, 1, true)}</b></td>
+                      <td class="num neg">${fmtNum(r.funding_bp, 2)}bp</td>
+                      <td><span class="pill ${dist >= -3.0 ? "pos" : isNear ? "blue" : ""}">${dist >= 0 ? "已破7d高" : dist >= -3.0 ? "极近突破" : isNear ? "逼近7d高" : "观察池"}</span></td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty">当前纯加密 Top-${data?.universe?.liquid_count || 150} 中暂无合格 8h 负费率候选。</div>`}
+      `;
+    }
+
     if (subTab === "history") {
       const sumSlip = allTrades.reduce((a, t) => a + (Number(t.slippage_usd) || 0), 0);
       const sumFees = allTrades.reduce((a, t) => a + (Number(t.fee_usd) || 0), 0);
@@ -307,6 +350,10 @@ export function createSqueezeView() {
     const uni = d.universe || {};
     const fn = d.funnel || {};
     const posList = Object.values(d.positions || {});
+    const openSet = new Set(posList.map((p) => p.symbol));
+    const sqNearCount = (uni.preview || []).filter(
+      (r) => r.qualifies_funding && !openSet.has(r.symbol) && (Number(r.dist_to_hi168_pct) || -999) >= -10.0
+    ).length;
     const allTrades = (d.trades || []).slice().reverse();
     const eventsAll = (d.events || []).slice().reverse();
     const presets = d.tier_presets || [];
@@ -409,7 +456,9 @@ export function createSqueezeView() {
           <div class="ap-bento-card">
             <div class="ap-hero-top">
               <span class="ap-eyebrow">风控与信号池状态</span>
-              <span class="pill blue">负费率8h候选 ${uni.neg_funding_8h_count || 0}</span>
+              <button type="button" id="sq-jump-radar" class="pill ${sqNearCount > 0 ? "pos" : "blue"}" style="border:none;cursor:pointer">
+                ${sqNearCount > 0 ? `逼近突破 ${sqNearCount} · 池 ${uni.neg_funding_8h_count || 0}` : `负费率8h候选 ${uni.neg_funding_8h_count || 0}`}
+              </button>
             </div>
             <div class="ap-kv-rows">
               <div class="ap-kv">
@@ -459,11 +508,12 @@ export function createSqueezeView() {
           </div>
         </section>
 
-        <!-- Row 3: Positions / History / Logs -->
-        <section class="ap-card flush">
+        <!-- Row 3: Positions / Radar / History / Logs -->
+        <section class="ap-card flush" id="sq-activity-card">
           <div class="ap-bar-head">
             <div class="ap-seg" id="sq-subtabs">
               <button type="button" class="${subTab === "positions" ? "active" : ""}" data-sub="positions">持仓 (${posList.length})</button>
+              <button type="button" class="${subTab === "radar" ? "active" : ""}" data-sub="radar">候选 (${sqNearCount})</button>
               <button type="button" class="${subTab === "history" ? "active" : ""}" data-sub="history">历史成交 (${allTrades.length})</button>
               <button type="button" class="${subTab === "activity" ? "active" : ""}" data-sub="activity">运行日志</button>
             </div>
@@ -487,6 +537,11 @@ export function createSqueezeView() {
         subTab = b.dataset.sub;
         renderBoard();
       });
+    });
+    document.getElementById("sq-jump-radar")?.addEventListener("click", () => {
+      subTab = "radar";
+      renderBoard();
+      document.getElementById("sq-activity-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
     bindPager(root, "sq-pg-tr", (p) => {
       pgTrades = p;

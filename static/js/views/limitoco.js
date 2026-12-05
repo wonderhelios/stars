@@ -17,7 +17,7 @@ export function createLimitOcoView() {
   let root = null;
   let data = null;
   let tab = "board"; // board | markets | settings
-  let subTab = "positions"; // positions | orders | history | activity
+  let subTab = "positions"; // positions | orders | radar | history | activity
   let range = "all";
   let tradeFilter = "all";
   let pgTrades = 1;
@@ -154,14 +154,22 @@ export function createLimitOcoView() {
     return { usd: 0, bps: 0, tracked: false };
   }
 
-  function renderSubPanel(posList, pendList, allTrades, eventsAll) {
+  function renderSubPanel(posList, pendList, radarList, allTrades, eventsAll) {
     const cfg = data?.config || {};
+    const btc = data?.btc_regime || {};
+    const uni = data?.universe || {};
+    const radarActionable = (Number(uni.radar_ready_count) || 0) + (Number(uni.radar_near_count) || 0);
     const takerFeeRate = (Number(cfg.taker_fee_bps) || 5.0) / 10000;
     const makerFeeRate = (Number(cfg.maker_fee_bps) || 2.0) / 10000;
 
     if (subTab === "positions") {
       if (!posList.length) {
-        return `<div class="empty">当前空仓，等待下一个整点收盘信号。</div>`;
+        const hint = radarActionable > 0
+          ? `当前空仓 · 有 <b class="pos">${radarActionable}</b> 个候选逼近开仓 <button type="button" class="pm-btn sm" id="lo-empty-radar" style="margin-left:8px">查看候选</button>`
+          : radarList.length > 0
+            ? `当前空仓 · 暂无逼近候选（${radarList.length} 个被风控拦截）<button type="button" class="pm-btn sm" id="lo-empty-radar" style="margin-left:8px">查看原因</button>`
+            : `当前空仓，暂无逼近开仓的候选，等待下一个整点收盘扫描。`;
+        return `<div class="empty">${hint}</div>`;
       }
       return `
         <div>
@@ -285,6 +293,55 @@ export function createLimitOcoView() {
       `;
     }
 
+    if (subTab === "radar") {
+      const aGate = !cfg.enabled_a
+        ? "已关闭"
+        : btc.bull_ok
+          ? "多头活跃"
+          : btc.crash_guard_active
+            ? `暴跌防追空暂停 (BTC24h ${fmtPct((btc.ret24h || 0) * 100, 1, true)})`
+            : btc.short_ok
+              ? "空头活跃"
+              : "BTC震荡观望";
+      const bGate = !cfg.enabled_b ? "已关闭" : "扫描中 (72h≥+6% · RSI2≥90 · 正费率)";
+      const readyN = Number(uni.radar_ready_count) || 0;
+      const nearN = Number(uni.radar_near_count) || 0;
+      const blockedN = Math.max(0, radarList.length - readyN - nearN);
+      return `
+        <div class="ap-filter-bar">
+          <span class="ap-cost-summary">
+            <span>策略 A：<b class="${btc.crash_guard_active ? "warn" : ""}">${esc(aGate)}</b></span>
+            <span class="sep">·</span>
+            <span>策略 B：<b>${esc(bGate)}</b></span>
+          </span>
+          <span class="mono muted" style="font-size:12px">达标 ${readyN} · 逼近 ${nearN} · 拦截 ${blockedN}</span>
+        </div>
+        ${radarList.length ? `
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>标的</th><th>方向</th><th class="num">收盘价 / 触发位</th><th>触发进度</th><th class="num">资金费率</th><th>状态</th></tr></thead>
+              <tbody>
+                ${radarList.map((r) => {
+                  const stCls = r.status === "ready" ? "pos" : r.status === "near" ? "blue" : "warn";
+                  const frCls = r.funding_bp >= 0 ? "pos" : "neg";
+                  return `
+                    <tr>
+                      <td><span class="pill ${r.sleeve === "A" ? "warn" : "blue"}">${esc(r.sleeve)}</span> <b>${esc(r.symbol.replace("USDT", ""))}</b></td>
+                      <td><span class="pill ${r.side === 1 ? "pos" : "neg"}">${r.side === 1 ? "做多" : "做空"}</span></td>
+                      <td class="num">${fmtPx(r.price)} <span class="muted">/ ${fmtPx(r.trigger_px)}</span></td>
+                      <td class="mono" style="font-size:12px">${esc(r.metric_label)}</td>
+                      <td class="num ${frCls}">${r.funding_bp >= 0 ? "+" : ""}${fmtNum(r.funding_bp, 2)}bp</td>
+                      <td><span class="pill ${stCls}">${esc(r.blocker)}</span></td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty">当前 Top-${uni.liquid_count || 80} 中暂无逼近开仓阈值的候选（点击「扫描」可立即刷新）。</div>`}
+      `;
+    }
+
     if (subTab === "history") {
       const filteredTrades = tradeFilter === "all" ? allTrades : allTrades.filter((t) => t.sleeve === tradeFilter);
       const sumSlip = filteredTrades.reduce((acc, t) => acc + calcTradeSlippage(t).usd, 0);
@@ -369,8 +426,11 @@ export function createLimitOcoView() {
     const btc = d.btc_regime || {};
     const slvA = d.sleeve_stats?.A || {};
     const slvB = d.sleeve_stats?.B || {};
+    const uni = d.universe || {};
     const posList = Object.values(d.positions || {});
     const pendList = Object.values(d.pending || {});
+    const radarList = uni.radar || [];
+    const radarActionable = (Number(uni.radar_ready_count) || 0) + (Number(uni.radar_near_count) || 0);
     const allTrades = (d.trades || []).slice().reverse();
     const eventsAll = (d.events || []).slice().reverse();
     const presets = d.tier_presets || [];
@@ -496,7 +556,9 @@ export function createLimitOcoView() {
           <div class="ap-bento-card" style="gap:10px">
             <div class="ap-hero-top">
               <span class="ap-eyebrow">双策略引擎 V2.2</span>
-              <span class="mono muted" style="font-size:11.5px">free×2 队列</span>
+              <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
+                ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
+              </button>
             </div>
             <div class="ap-sleeve-row">
               <div class="ap-sleeve-top">
@@ -522,11 +584,12 @@ export function createLimitOcoView() {
         </section>
 
         <!-- Row 3: Full-Width Porcelain Activity Card -->
-        <section class="ap-card flush">
+        <section class="ap-card flush" id="lo-activity-card">
           <div class="ap-bar-head">
             <div class="ap-seg" id="pm-subtabs">
               <button type="button" class="${subTab === "positions" ? "active" : ""}" data-sub="positions">持仓 (${posList.length})</button>
               <button type="button" class="${subTab === "orders" ? "active" : ""}" data-sub="orders">挂单 (${pendList.length})</button>
+              <button type="button" class="${subTab === "radar" ? "active" : ""}" data-sub="radar">候选 (${radarActionable})</button>
               <button type="button" class="${subTab === "history" ? "active" : ""}" data-sub="history">历史成交 (${allTrades.length})</button>
               <button type="button" class="${subTab === "activity" ? "active" : ""}" data-sub="activity">运行日志</button>
             </div>
@@ -534,7 +597,7 @@ export function createLimitOcoView() {
               净敞口 ${fmtSignedUsd(d.net_notional, 0)} · 更新 ${fmtBj(d.last_update || Date.now()).slice(6)}
             </span>
           </div>
-          <div id="pm-subpanel">${renderSubPanel(posList, pendList, allTrades, eventsAll)}</div>
+          <div id="pm-subpanel">${renderSubPanel(posList, pendList, radarList, allTrades, eventsAll)}</div>
         </section>
       </div>
     `;
@@ -552,6 +615,13 @@ export function createLimitOcoView() {
         renderBoard();
       });
     });
+    const jumpToRadar = () => {
+      subTab = "radar";
+      renderBoard();
+      document.getElementById("lo-activity-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    document.getElementById("lo-jump-radar")?.addEventListener("click", jumpToRadar);
+    document.getElementById("lo-empty-radar")?.addEventListener("click", jumpToRadar);
     root.querySelectorAll("#lo-trade-filter button").forEach((b) => {
       b.addEventListener("click", () => {
         tradeFilter = b.dataset.f;

@@ -96,8 +96,8 @@ pub use signals::{classify_binance_contract, compute_indicators};
 #[cfg(test)]
 use signals::{detect_sleeve_a, detect_sleeve_b};
 pub use types::{
-    tier_presets, Bar1h, BtcRegime, ClosedTrade, LimitOcoConfig, LimitOcoState, OpenPosition,
-    PendingOrder, SignalOrder, SleeveStat, UniversePreviewRow,
+    tier_presets, Bar1h, BtcRegime, CandidateRadarRow, ClosedTrade, LimitOcoConfig, LimitOcoState,
+    OpenPosition, PendingOrder, SignalOrder, SleeveStat, UniversePreviewRow,
 };
 
 #[cfg(test)]
