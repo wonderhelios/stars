@@ -617,7 +617,7 @@ impl BinanceClient {
                 &[
                     ("symbol", symbol.to_string()),
                     ("startTime", start_ms.max(0).to_string()),
-                    ("limit", "50".into()),
+                    ("limit", "100".into()),
                 ],
             )
             .await?;
@@ -653,7 +653,7 @@ impl BinanceClient {
                     ("symbol", symbol.to_string()),
                     ("incomeType", "FUNDING_FEE".into()),
                     ("startTime", start_ms.max(0).to_string()),
-                    ("limit", "50".into()),
+                    ("limit", "100".into()),
                 ],
             )
             .await?;

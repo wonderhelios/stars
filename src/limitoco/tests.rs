@@ -829,4 +829,141 @@ mod tests {
         // Cumulative slippage equals sum of both trades
         assert!((st.total_slippage_usd - expected_slip_usd).abs() < 1e-6);
     }
+
+    #[test]
+    fn same_tick_newly_filled_guard_prevents_stale_manual_close_race() {
+        use super::live_exec::should_skip_stale_position_reconcile;
+        use std::collections::HashSet;
+
+        let ts_ms = 1_796_408_630_276i64;
+        let mut newly_filled = HashSet::new();
+        newly_filled.insert("XRPUSDT".to_string());
+
+        // Just promoted in Step 1 of this tick -> MUST skip Step 2 stale-snapshot reconciliation
+        assert!(should_skip_stale_position_reconcile("XRPUSDT", ts_ms, ts_ms, &newly_filled));
+        // Even if set were empty, identical entry_ts == ts_ms still guards against same-tick race
+        assert!(should_skip_stale_position_reconcile("XRPUSDT", ts_ms, ts_ms, &HashSet::new()));
+        // Positions from earlier ticks are reconciled normally
+        assert!(!should_skip_stale_position_reconcile("ZROUSDT", ts_ms - 10_000, ts_ms, &newly_filled));
+    }
+
+    #[test]
+    fn repair_zero_duration_manual_trade_fixes_xrp_and_is_idempotent() {
+        use super::binance::BinanceTradeFill;
+        use super::live_exec::{apply_repaired_manual_trade, select_closing_fills_for_qty};
+
+        let entry_ts = 1_796_408_630_276i64;
+        let close_ts = entry_ts + 6 * HOUR_MS + 120_000;
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), entry_ts - HOUR_MS);
+
+        // Reproduce the exact bogus zero-duration MANUAL XRPUSDT trade created by the legacy race
+        let pos = OpenPosition {
+            sleeve: "A".into(),
+            symbol: "XRPUSDT".into(),
+            asset_class: "crypto".into(),
+            side: -1,
+            entry_ts,
+            last_fund_ts: entry_ts,
+            entry_px: 0.7881,
+            mark_px: 0.78764302,
+            qty: 6930.5,
+            notional: 5461.92705,
+            risk_usd: 293.0296251062077,
+            sl_px: 0.8303811665978224,
+            tp_px: 0.7372896458376238,
+            sl_pct: 5.364949447763269,
+            tp_pct: 6.447196315489941,
+            max_hold_bars: 168,
+            max_hold_hours: 168,
+            hold_bars: 0,
+            hold_hours: 0,
+            fee_usd: 5461.92705 * 0.0002,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "test".into(),
+            sl_order_id: None,
+            tp_order_id: None,
+            is_live: true,
+        };
+        st.total_fees += pos.fee_usd;
+        let bogus_pnl = pos.qty * (pos.entry_px - pos.mark_px);
+        let bogus_exit_fee = pos.qty * pos.mark_px * st.config.sl_cost;
+        st.record_closed_trade(entry_ts, &pos, pos.mark_px, bogus_exit_fee, bogus_pnl, "MANUAL");
+        assert_eq!(st.trades.len(), 1);
+        assert_eq!(st.trades[0].entry_ts, st.trades[0].exit_ts);
+        assert!(st.trades[0].net_pnl < 0.0);
+
+        // Simulated Binance userTrades: opening fill (realized_pnl=0), actual 2-tranche close, plus a later unrelated trade
+        let raw_fills = vec![
+            BinanceTradeFill {
+                symbol: "XRPUSDT".into(),
+                order_id: 100,
+                price: 0.7881,
+                qty: 6930.5,
+                realized_pnl: 0.0,
+                commission: 1.0924,
+                commission_asset: "USDT".into(),
+                time: entry_ts - 1000,
+            },
+            BinanceTradeFill {
+                symbol: "XRPUSDT".into(),
+                order_id: 201,
+                price: 0.7280,
+                qty: 3000.0,
+                realized_pnl: 180.30,
+                commission: 1.092,
+                commission_asset: "USDT".into(),
+                time: close_ts - 500,
+            },
+            BinanceTradeFill {
+                symbol: "XRPUSDT".into(),
+                order_id: 202,
+                price: 0.7290,
+                qty: 3930.5,
+                realized_pnl: 232.29255,
+                commission: 1.43266725,
+                commission_asset: "USDT".into(),
+                time: close_ts,
+            },
+            // Subsequent unrelated trade after flat -> must NOT be merged!
+            BinanceTradeFill {
+                symbol: "XRPUSDT".into(),
+                order_id: 300,
+                price: 0.7400,
+                qty: 1000.0,
+                realized_pnl: -25.0,
+                commission: 0.37,
+                commission_asset: "USDT".into(),
+                time: close_ts + HOUR_MS,
+            },
+        ];
+
+        let closing = select_closing_fills_for_qty(&raw_fills, entry_ts, pos.qty);
+        assert_eq!(closing.len(), 2);
+        assert_eq!(closing[0].order_id, 201);
+        assert_eq!(closing[1].order_id, 202);
+
+        let funding_usd = 0.85;
+        let res = apply_repaired_manual_trade(&mut st, 0, &closing, funding_usd);
+        assert!(res.is_some());
+        st.recompute_stats(&HashMap::new(), close_ts + 5_000, false);
+
+        let tr = &st.trades[0];
+        let expected_gross = 180.30 + 232.29255;
+        let expected_fee = pos.notional * st.config.maker_fee + 1.092 + 1.43266725;
+        let expected_net = expected_gross - expected_fee + funding_usd;
+        assert_eq!(tr.exit_ts, close_ts);
+        assert_eq!(tr.hold_hours, 6);
+        assert!((tr.net_pnl - expected_net).abs() < 1e-6);
+        assert!((st.realized_pnl - expected_net).abs() < 1e-6);
+        assert!((st.total_fees - expected_fee).abs() < 1e-6);
+        assert!((st.total_funding - funding_usd).abs() < 1e-6);
+        assert!((st.win_rate - 100.0).abs() < 1e-6);
+        assert!((st.sleeve_stats["A"].net_pnl - expected_net).abs() < 1e-6);
+
+        // Strictly idempotent: calling repair a second time is a no-op
+        assert!(apply_repaired_manual_trade(&mut st, 0, &closing, funding_usd).is_none());
+    }
 }
