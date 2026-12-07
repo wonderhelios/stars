@@ -213,6 +213,115 @@ async fn repair_zero_duration_manual_trades(
     }
 }
 
+/// Split `total_qty` into two Binance-valid Maker reduceOnly tranches `(q1, q1_str, q2, q2_str)`
+/// for a 2-tranche ladder TP. Returns `None` if either tranche violates `min_qty`/`min_notional`
+/// or tick rounding collapses `tp1_str == tp2_str` (caller gracefully degrades to single full TP).
+pub(super) fn split_ladder_qtys(
+    total_qty: f64,
+    tp1_frac: f64,
+    tp1_px: f64,
+    tp2_px: f64,
+    flt: &SymbolFilter,
+) -> Option<(f64, String, f64, String)> {
+    if total_qty <= 0.0 || tp1_px <= 0.0 || tp2_px <= 0.0 || tp1_frac <= 0.05 || tp1_frac >= 0.95 {
+        return None;
+    }
+    let (tp1_r, tp1_str) = round_price(tp1_px, flt, RoundMode::Nearest);
+    let (tp2_r, tp2_str) = round_price(tp2_px, flt, RoundMode::Nearest);
+    if tp1_str == tp2_str || (tp2_r - tp1_r).abs() <= 1e-12 {
+        return None;
+    }
+    let (tot_r, _) = round_qty_floor(total_qty, flt);
+    let (q1, q1_str) = round_qty_floor(tot_r * tp1_frac, flt);
+    let (q2, q2_str) = round_qty_floor((tot_r - q1).max(0.0), flt);
+    let min_q = flt.min_qty.max(flt.step_size);
+    if q1 < min_q || q2 < min_q {
+        return None;
+    }
+    if flt.min_notional > 0.0 && (q1 * tp1_r < flt.min_notional || q2 * tp2_r < flt.min_notional) {
+        return None;
+    }
+    Some((q1, q1_str, q2, q2_str))
+}
+
+/// Determine the final exit reason when a live Binance position has closed to flat.
+pub(super) fn classify_live_exit_reason(
+    has_ladder: bool,
+    tp1_filled_before: bool,
+    tp1_filled_now: bool,
+    tp2_filled_now: bool,
+    sl_triggered_now: bool,
+) -> &'static str {
+    let tp1_done = tp1_filled_before || tp1_filled_now;
+    if has_ladder {
+        if tp2_filled_now {
+            "TP"
+        } else if sl_triggered_now {
+            if tp1_done {
+                "TP1+SL"
+            } else {
+                "SL"
+            }
+        } else if tp1_done {
+            "TP1+MANUAL"
+        } else {
+            "MANUAL"
+        }
+    } else if tp1_filled_now {
+        "TP"
+    } else if sl_triggered_now {
+        "SL"
+    } else {
+        "MANUAL"
+    }
+}
+
+/// Record a confirmed live TP1 tranche fill on an open ladder position (idempotent).
+pub(super) fn mark_live_tp1_filled(
+    state: &mut LimitOcoState,
+    pos: &mut OpenPosition,
+    fill_px: f64,
+    fill_qty: f64,
+    ts_ms: i64,
+) {
+    if pos.tp1_filled {
+        return;
+    }
+    let px = if fill_px > 0.0 { fill_px } else { pos.tp_px };
+    let qty = if fill_qty > 0.0 { fill_qty } else { pos.tp1_qty };
+    let pnl1 = qty * if pos.side == 1 { px - pos.entry_px } else { pos.entry_px - px };
+    let fee1 = qty * px * state.config.maker_fee;
+    pos.tp1_filled = true;
+    pos.tp1_fill_px = px;
+    pos.tp1_filled_qty = qty;
+    pos.partial_realized_pnl += pnl1;
+    pos.partial_exit_fee += fee1;
+    pos.tp_order_id = None;
+    state.total_fees += fee1;
+
+    let orig = pos.effective_orig_qty().max(1e-12);
+    let side_cn = if pos.side == 1 { "做多" } else { "做空" };
+    let net1 = pnl1 - fee1;
+    let r1 = net1 / pos.risk_usd.max(1e-9);
+    state.log_event(
+        ts_ms,
+        "TP1",
+        &pos.symbol,
+        &pos.sleeve,
+        format!(
+            "[{}] {} 实盘{} TP1 成交 {:.0}% @ {:.6} · 落袋 {:+.2} USDT ({:+.2}R)，余仓保留冲刺 TP2 {:.6}",
+            pos.sleeve,
+            pos.symbol,
+            side_cn,
+            (qty / orig) * 100.0,
+            px,
+            net1,
+            r1,
+            pos.tp2_px
+        ),
+    );
+}
+
 /// Match Binance Algo Order terminal/in-flight trigger statuses so fast 5s/30s polling
 /// never mislabels an actively triggering SL fill as `"MANUAL"`.
 pub(super) fn is_algo_sl_triggered(status: &str) -> bool {
@@ -416,10 +525,15 @@ async fn reconcile_live(
                         entry_px: fill_px,
                         mark_px: em_px,
                         qty,
+                        orig_qty: qty,
                         notional,
                         risk_usd,
                         sl_px: pend.sl_px,
                         tp_px: pend.tp_px,
+                        tp2_px: pend.tp2_px,
+                        tp1_frac: pend.tp1_frac,
+                        tp1_qty: qty,
+                        tp2_qty: 0.0,
                         sl_pct: sl_dist * 100.0,
                         tp_pct: (pend.tp_px - fill_px).abs() / fill_px.max(1e-12) * 100.0,
                         max_hold_bars: pend.max_hold_bars,
@@ -434,6 +548,12 @@ async fn reconcile_live(
                         reason: pend.reason,
                         sl_order_id: None,
                         tp_order_id: None,
+                        tp2_order_id: None,
+                        tp1_filled: false,
+                        tp1_fill_px: 0.0,
+                        tp1_filled_qty: 0.0,
+                        partial_realized_pnl: 0.0,
+                        partial_exit_fee: 0.0,
                         is_live: true,
                     };
                     state.record_closed_trade(ts_ms, &em_pos, em_px, em_fee, em_pnl, "EMERG");
@@ -441,13 +561,57 @@ async fn reconcile_live(
                 }
             };
 
-            let tp_oid = make_client_oid("tp", &pend.sleeve, &sym, ts_ms + 1);
-            let tp_id = match binance.place_tp_limit_reduce(&sym, pend.side, &qty_str, &tp_str, &tp_oid).await {
-                Ok(o) => Some(o.order_id),
-                Err(e) => {
-                    warn!("挂实盘止盈单 {sym} 失败（将在下轮重试）: {e}");
-                    None
+            let (tp_id, tp2_id, eff_tp2_px, eff_tp1_frac, tp1_qty, tp2_qty, tp_log) = if pend.has_ladder() {
+                if let Some((q1, q1_str, q2, q2_str)) =
+                    split_ladder_qtys(qty, pend.tp1_frac, pend.tp_px, pend.tp2_px, &flt)
+                {
+                    let (_, tp2_str) = round_price(pend.tp2_px, &flt, RoundMode::Nearest);
+                    let tp1_oid = make_client_oid("tp1", &pend.sleeve, &sym, ts_ms + 1);
+                    let id1 = match binance.place_tp_limit_reduce(&sym, pend.side, &q1_str, &tp_str, &tp1_oid).await {
+                        Ok(o) => Some(o.order_id),
+                        Err(e) => {
+                            warn!("挂实盘阶梯 TP1 {sym} 失败（将在下轮重试）: {e}");
+                            None
+                        }
+                    };
+                    let tp2_oid = make_client_oid("tp2", &pend.sleeve, &sym, ts_ms + 2);
+                    let id2 = match binance.place_tp_limit_reduce(&sym, pend.side, &q2_str, &tp2_str, &tp2_oid).await {
+                        Ok(o) => Some(o.order_id),
+                        Err(e) => {
+                            warn!("挂实盘阶梯 TP2 {sym} 失败（将在下轮重试）: {e}");
+                            None
+                        }
+                    };
+                    let log = format!("TP1 {tp_str}({q1_str}) + TP2 {tp2_str}({q2_str})");
+                    (id1, id2, pend.tp2_px, pend.tp1_frac, q1, q2, log)
+                } else {
+                    state.log_event(
+                        ts_ms,
+                        "INFO",
+                        &sym,
+                        &pend.sleeve,
+                        format!("[{}] {} 拆分两段止盈低于币安最小名义/步长，自动退化为全仓 TP1 {}", pend.sleeve, sym, tp_str),
+                    );
+                    let tp_oid = make_client_oid("tp", &pend.sleeve, &sym, ts_ms + 1);
+                    let id1 = match binance.place_tp_limit_reduce(&sym, pend.side, &qty_str, &tp_str, &tp_oid).await {
+                        Ok(o) => Some(o.order_id),
+                        Err(e) => {
+                            warn!("挂实盘止盈单 {sym} 失败（将在下轮重试）: {e}");
+                            None
+                        }
+                    };
+                    (id1, None, 0.0, 1.0, qty, 0.0, format!("TP {tp_str}"))
                 }
+            } else {
+                let tp_oid = make_client_oid("tp", &pend.sleeve, &sym, ts_ms + 1);
+                let id1 = match binance.place_tp_limit_reduce(&sym, pend.side, &qty_str, &tp_str, &tp_oid).await {
+                    Ok(o) => Some(o.order_id),
+                    Err(e) => {
+                        warn!("挂实盘止盈单 {sym} 失败（将在下轮重试）: {e}");
+                        None
+                    }
+                };
+                (id1, None, 0.0, 1.0, qty, 0.0, format!("TP {tp_str}"))
             };
 
             let ac = asset_class_by_sym.get(&sym).cloned().unwrap_or_else(|| "crypto".into());
@@ -458,8 +622,8 @@ async fn reconcile_live(
                 &sym,
                 &pend.sleeve,
                 format!(
-                    "[{}] {} 实盘{} Maker成交 @ {:.6} · 数量 {} · 名义 ${:.0} · SL {} / TP {}",
-                    pend.sleeve, sym, side_cn, fill_px, qty_str, notional, sl_str, tp_str
+                    "[{}] {} 实盘{} Maker成交 @ {:.6} · 数量 {} · 名义 ${:.0} · SL {} / {}",
+                    pend.sleeve, sym, side_cn, fill_px, qty_str, notional, sl_str, tp_log
                 ),
             );
             newly_filled.insert(sym.clone());
@@ -475,10 +639,15 @@ async fn reconcile_live(
                     entry_px: fill_px,
                     mark_px,
                     qty,
+                    orig_qty: qty,
                     notional,
                     risk_usd,
                     sl_px: pend.sl_px,
                     tp_px: pend.tp_px,
+                    tp2_px: eff_tp2_px,
+                    tp1_frac: eff_tp1_frac,
+                    tp1_qty,
+                    tp2_qty,
                     sl_pct: sl_dist * 100.0,
                     tp_pct: (pend.tp_px - fill_px).abs() / fill_px.max(1e-12) * 100.0,
                     max_hold_bars: pend.max_hold_bars,
@@ -493,6 +662,12 @@ async fn reconcile_live(
                     reason: pend.reason,
                     sl_order_id: sl_id,
                     tp_order_id: tp_id,
+                    tp2_order_id: tp2_id,
+                    tp1_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
                     is_live: true,
                 },
             );
@@ -552,28 +727,57 @@ async fn reconcile_live(
         let live_amt = live_pos.map(|p| p.position_amt).unwrap_or(0.0);
 
         if live_amt.abs() < flt.step_size * 0.5 {
-            // Inspect TP / SL status first WITHOUT cancelling either bracket prematurely.
-            let mut exit_reason = "MANUAL";
+            // Inspect TP1 / TP2 / SL status first WITHOUT cancelling any bracket prematurely.
             let mut exit_px = mark_prices.get(&sym).copied().unwrap_or(pos.mark_px);
-            let mut tp_still_open = false;
+            let mut tp1_filled_now = false;
+            let mut tp1_fill_px_now = pos.tp_px;
+            let mut tp1_fill_qty_now = pos.tp1_qty;
+            let mut tp2_filled_now = false;
+            let mut sl_triggered_now = false;
+            let mut tp1_still_open = false;
+            let mut tp2_still_open = false;
             let mut sl_still_open = false;
+
             if let Some(tp_id) = pos.tp_order_id {
                 if let Ok(o) = binance.query_order(&sym, tp_id).await {
-                    if o.status == "FILLED" {
-                        exit_reason = "TP";
-                        if o.avg_price > 0.0 { exit_px = o.avg_price; }
+                    if o.status == "FILLED" || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0) {
+                        tp1_filled_now = true;
+                        if o.avg_price > 0.0 {
+                            tp1_fill_px_now = o.avg_price;
+                            if !pos.has_ladder() {
+                                exit_px = o.avg_price;
+                            }
+                        }
+                        if o.executed_qty > 0.0 {
+                            tp1_fill_qty_now = o.executed_qty;
+                        }
                     } else if o.status == "NEW" || o.status == "PARTIALLY_FILLED" {
-                        tp_still_open = true;
+                        tp1_still_open = true;
+                    }
+                }
+            }
+            if let Some(tp2_id) = pos.tp2_order_id {
+                if let Ok(o) = binance.query_order(&sym, tp2_id).await {
+                    if o.status == "FILLED" || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0) {
+                        tp2_filled_now = true;
+                        if o.avg_price > 0.0 {
+                            exit_px = o.avg_price;
+                        }
+                    } else if o.status == "NEW" || o.status == "PARTIALLY_FILLED" {
+                        tp2_still_open = true;
                     }
                 }
             }
             if let Some(sl_id) = pos.sl_order_id {
                 if let Ok(mut o) = binance.query_algo_order(sl_id).await {
                     if is_algo_sl_triggered(&o.status) {
-                        exit_reason = "SL";
-                        if o.avg_price > 0.0 { exit_px = o.avg_price; }
+                        sl_triggered_now = true;
+                        if o.avg_price > 0.0 {
+                            exit_px = o.avg_price;
+                        }
                     } else if o.status == "NEW" || o.status == "WORKING" {
-                        if exit_reason == "MANUAL" {
+                        let tp_fully_hit = if pos.has_ladder() { tp2_filled_now } else { tp1_filled_now };
+                        if !tp_fully_hit {
                             // Wait 500ms and re-check once to avoid the ~330ms Binance Algo status
                             // propagation race that otherwise mislabels an SL fill as MANUAL.
                             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -582,8 +786,10 @@ async fn reconcile_live(
                             }
                         }
                         if is_algo_sl_triggered(&o.status) {
-                            exit_reason = "SL";
-                            if o.avg_price > 0.0 { exit_px = o.avg_price; }
+                            sl_triggered_now = true;
+                            if o.avg_price > 0.0 {
+                                exit_px = o.avg_price;
+                            }
                         } else if o.status == "NEW" || o.status == "WORKING" {
                             sl_still_open = true;
                         }
@@ -591,14 +797,25 @@ async fn reconcile_live(
                 }
             }
 
-            // Defense-in-depth: if neither TP nor SL triggered (`MANUAL`), re-fetch a fresh
-            // Binance account snapshot BEFORE cancelling live SL/TP brackets so a stale REST
+            let exit_reason = classify_live_exit_reason(
+                pos.has_ladder(),
+                pos.tp1_filled,
+                tp1_filled_now,
+                tp2_filled_now,
+                sl_triggered_now,
+            );
+
+            // Defense-in-depth: if neither full TP nor SL triggered (`MANUAL` / `TP1+MANUAL`), re-fetch
+            // a fresh Binance account snapshot BEFORE cancelling live SL/TP brackets so a stale REST
             // snapshot can NEVER nuke protective orders and leave a naked position!
-            if exit_reason == "MANUAL" {
+            if exit_reason == "MANUAL" || exit_reason == "TP1+MANUAL" {
                 match binance.fetch_account().await {
                     Ok(fresh_acct) => {
                         if let Some(fresh_lp) = fresh_acct.positions.get(&sym) {
                             if fresh_lp.position_amt.abs() >= flt.step_size * 0.5 {
+                                if pos.has_ladder() && tp1_filled_now && !pos.tp1_filled {
+                                    mark_live_tp1_filled(state, &mut pos, tp1_fill_px_now, tp1_fill_qty_now, ts_ms);
+                                }
                                 pos.qty = fresh_lp.position_amt.abs();
                                 if fresh_lp.entry_price > 0.0 {
                                     pos.entry_px = fresh_lp.entry_price;
@@ -610,8 +827,8 @@ async fn reconcile_live(
                                     &sym,
                                     &pos.sleeve,
                                     format!(
-                                        "[{}] {} 账户快照复核仍持仓 ({:.4})，已跳过误判 MANUAL 并保留止损止盈单",
-                                        pos.sleeve, sym, pos.qty
+                                        "[{}] {} 账户快照复核仍持仓 ({:.4})，已跳过误判 {} 并保留止损止盈单",
+                                        pos.sleeve, sym, pos.qty, exit_reason
                                     ),
                                 );
                                 state.positions.insert(sym, pos);
@@ -627,16 +844,27 @@ async fn reconcile_live(
                 }
             }
 
-            // Position is confirmed closed on Binance -> cancel any surviving sibling bracket order!
-            if tp_still_open {
+            // Position is confirmed closed on Binance -> cancel ANY surviving sibling bracket orders!
+            if tp1_still_open {
                 if let Some(tp_id) = pos.tp_order_id {
                     let _ = binance.cancel_order(&sym, tp_id).await;
+                }
+            }
+            if tp2_still_open {
+                if let Some(tp2_id) = pos.tp2_order_id {
+                    let _ = binance.cancel_order(&sym, tp2_id).await;
                 }
             }
             if sl_still_open {
                 if let Some(sl_id) = pos.sl_order_id {
                     let _ = binance.cancel_algo_order(sl_id).await;
                 }
+            }
+
+            // If TP1 also filled during this final tick before close, fold it into partial state for fallback accuracy
+            if pos.has_ladder() && tp1_filled_now && !pos.tp1_filled {
+                mark_live_tp1_filled(state, &mut pos, tp1_fill_px_now, tp1_fill_qty_now, ts_ms);
+                pos.qty = (pos.effective_orig_qty() - pos.tp1_filled_qty).max(0.0);
             }
 
             // Sync any final settled funding cashflows before recording the closed trade
@@ -656,14 +884,19 @@ async fn reconcile_live(
                 }
             }
 
-            // Pull actual realized PnL, VWAP exit price & exit fee from userTrades when available
-            let mut pnl_gross = pos.qty * if pos.side == 1 { exit_px - pos.entry_px } else { pos.entry_px - exit_px };
-            let mut exit_fee = pos.qty * exit_px * if exit_reason == "TP" { state.config.maker_fee } else { state.config.sl_cost };
+            // Fallback combined PnL/fee/VWAP (used if userTrades request fails)
+            let rem_pnl = pos.qty * if pos.side == 1 { exit_px - pos.entry_px } else { pos.entry_px - exit_px };
+            let rem_fee = pos.qty * exit_px * if exit_reason == "TP" { state.config.maker_fee } else { state.config.sl_cost };
+            let (mut exit_px, mut exit_fee, mut pnl_gross) =
+                LimitOcoState::combine_exit_with_partial(&pos, exit_px, rem_fee, rem_pnl);
+
+            // Pull actual combined realized PnL, VWAP exit price & exit fee across ALL tranches from Binance userTrades
             if let Ok(fills) = binance.fetch_recent_trades(&sym, pos.entry_ts.saturating_sub(60_000)).await {
-                let closing: Vec<_> = fills
-                    .into_iter()
-                    .filter(|f| f.realized_pnl.abs() > 1e-9 && f.time >= pos.entry_ts.saturating_sub(15_000))
-                    .collect();
+                let closing = select_closing_fills_for_qty(
+                    &fills,
+                    pos.entry_ts.saturating_sub(15_000),
+                    pos.effective_orig_qty(),
+                );
                 if !closing.is_empty() {
                     pnl_gross = closing.iter().map(|f| f.realized_pnl).sum();
                     exit_fee = closing
@@ -714,17 +947,20 @@ async fn reconcile_live(
         pos.hold_bars = pos.hold_hours as usize;
 
         if pos.hold_bars >= pos.max_hold_bars {
-            // Time exit: cancel brackets & market close
+            // Time exit: cancel ALL brackets (SL + TP1 + TP2) & market close remaining qty
             if let Some(id) = pos.sl_order_id { let _ = binance.cancel_algo_order(id).await; }
             if let Some(id) = pos.tp_order_id { let _ = binance.cancel_order(&sym, id).await; }
+            if let Some(id) = pos.tp2_order_id { let _ = binance.cancel_order(&sym, id).await; }
             let (_, qty_str) = round_qty_floor(pos.qty, &flt);
             let oid = make_client_oid("tm", &pos.sleeve, &sym, ts_ms);
             match binance.place_market_close(&sym, pos.side, &qty_str, &oid).await {
                 Ok(o) => {
-                    let ex_px = if o.avg_price > 0.0 { o.avg_price } else { mark_prices.get(&sym).copied().unwrap_or(pos.mark_px) };
-                    let pnl_g = pos.qty * if pos.side == 1 { ex_px - pos.entry_px } else { pos.entry_px - ex_px };
-                    let fee = pos.qty * ex_px * state.config.time_exit_cost;
-                    state.record_closed_trade(ts_ms, &pos, ex_px, fee, pnl_g, "TIME");
+                    let rem_px = if o.avg_price > 0.0 { o.avg_price } else { mark_prices.get(&sym).copied().unwrap_or(pos.mark_px) };
+                    let rem_pnl = pos.qty * if pos.side == 1 { rem_px - pos.entry_px } else { pos.entry_px - rem_px };
+                    let rem_fee = pos.qty * rem_px * state.config.time_exit_cost;
+                    let (c_px, c_fee, c_pnl) = LimitOcoState::combine_exit_with_partial(&pos, rem_px, rem_fee, rem_pnl);
+                    let reason = if pos.tp1_filled { "TP1+TIME" } else { "TIME" };
+                    state.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, reason);
                     continue;
                 }
                 Err(e) => {
@@ -732,9 +968,8 @@ async fn reconcile_live(
                 }
             }
         } else {
-            // Self-heal missing SL (algo) / TP (standard limit) bracket orders if needed
+            // Self-heal missing SL (algo closePosition=true) / TP1 / TP2 bracket orders safely
             let has_sl = pos.sl_order_id.map(|id| open_algo_by_id.contains_key(&id)).unwrap_or(false);
-            let has_tp = pos.tp_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
             if !has_sl {
                 let (_, sl_str) = round_price(pos.sl_px, &flt, RoundMode::Nearest);
                 let sl_oid = make_client_oid("sl", &pos.sleeve, &sym, ts_ms);
@@ -743,12 +978,97 @@ async fn reconcile_live(
                     state.log_event(ts_ms, "INFO", &sym, &pos.sleeve, format!("[{}] {} 自动补挂止损单 @ {}", pos.sleeve, sym, sl_str));
                 }
             }
-            if !has_tp {
-                let (_, tp_str) = round_price(pos.tp_px, &flt, RoundMode::Nearest);
-                let (_, qty_str) = round_qty_floor(pos.qty, &flt);
-                let tp_oid = make_client_oid("tp", &pos.sleeve, &sym, ts_ms + 1);
-                if let Ok(o) = binance.place_tp_limit_reduce(&sym, pos.side, &qty_str, &tp_str, &tp_oid).await {
-                    pos.tp_order_id = Some(o.order_id);
+
+            if pos.has_ladder() {
+                // 1) Detect TP1 fill OR self-heal missing TP1 (NEVER duplicate on transient API error!)
+                if !pos.tp1_filled {
+                    let has_tp1 = pos.tp_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
+                    if !has_tp1 {
+                        let mut should_rehang_tp1 = false;
+                        if let Some(tp1_id) = pos.tp_order_id {
+                            match binance.query_order(&sym, tp1_id).await {
+                                Ok(o) if o.status == "FILLED" || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0) => {
+                                    mark_live_tp1_filled(state, &mut pos, o.avg_price, o.executed_qty, ts_ms);
+                                    if pos.orig_qty > 0.0 && pos.qty >= pos.orig_qty * 0.95 {
+                                        pos.qty = (pos.orig_qty - pos.tp1_filled_qty).max(0.0);
+                                    }
+                                }
+                                Ok(o) if o.status == "CANCELED" || o.status == "EXPIRED" || o.status == "REJECTED" => {
+                                    pos.tp_order_id = None;
+                                    should_rehang_tp1 = true;
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            should_rehang_tp1 = true;
+                        }
+
+                        if should_rehang_tp1 && !pos.tp1_filled {
+                            let rem_for_tp1 = (pos.qty - pos.tp2_qty).min(pos.tp1_qty);
+                            let (q1, q1_str) = round_qty_floor(rem_for_tp1.max(0.0), &flt);
+                            let (tp1_r, tp1_str) = round_price(pos.tp_px, &flt, RoundMode::Nearest);
+                            let min_q = flt.min_qty.max(flt.step_size);
+                            if q1 >= min_q && (flt.min_notional <= 0.0 || q1 * tp1_r >= flt.min_notional) {
+                                let tp1_oid = make_client_oid("tp1", &pos.sleeve, &sym, ts_ms + 1);
+                                if let Ok(o) = binance.place_tp_limit_reduce(&sym, pos.side, &q1_str, &tp1_str, &tp1_oid).await {
+                                    pos.tp_order_id = Some(o.order_id);
+                                }
+                            } else if pos.orig_qty > 0.0 && pos.qty <= pos.tp2_qty + flt.step_size * 0.5 {
+                                // Position already reduced down to TP2 tranche size -> treat TP1 as completed
+                                pos.tp1_filled = true;
+                                pos.tp_order_id = None;
+                            }
+                        }
+                    }
+                }
+
+                // 2) Self-heal missing TP2 (query before re-hanging so transient glitches never duplicate)
+                let has_tp2 = pos.tp2_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
+                if !has_tp2 {
+                    let mut should_rehang_tp2 = false;
+                    if let Some(tp2_id) = pos.tp2_order_id {
+                        match binance.query_order(&sym, tp2_id).await {
+                            Ok(o) if o.status == "CANCELED" || o.status == "EXPIRED" || o.status == "REJECTED" => {
+                                pos.tp2_order_id = None;
+                                should_rehang_tp2 = true;
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        should_rehang_tp2 = true;
+                    }
+                    if should_rehang_tp2 {
+                        let desired_q2 = if pos.tp1_filled { pos.qty } else { pos.tp2_qty.min(pos.qty) };
+                        let (q2, q2_str) = round_qty_floor(desired_q2.max(0.0), &flt);
+                        let (_, tp2_str) = round_price(pos.tp2_px, &flt, RoundMode::Nearest);
+                        if q2 >= flt.min_qty.max(flt.step_size) {
+                            let tp2_oid = make_client_oid("tp2", &pos.sleeve, &sym, ts_ms + 2);
+                            if let Ok(o) = binance.place_tp_limit_reduce(&sym, pos.side, &q2_str, &tp2_str, &tp2_oid).await {
+                                pos.tp2_order_id = Some(o.order_id);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let has_tp = pos.tp_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
+                if !has_tp {
+                    let mut should_rehang = pos.tp_order_id.is_none();
+                    if let Some(tp_id) = pos.tp_order_id {
+                        if let Ok(o) = binance.query_order(&sym, tp_id).await {
+                            if o.status == "CANCELED" || o.status == "EXPIRED" || o.status == "REJECTED" {
+                                pos.tp_order_id = None;
+                                should_rehang = true;
+                            }
+                        }
+                    }
+                    if should_rehang {
+                        let (_, tp_str) = round_price(pos.tp_px, &flt, RoundMode::Nearest);
+                        let (_, qty_str) = round_qty_floor(pos.qty, &flt);
+                        let tp_oid = make_client_oid("tp", &pos.sleeve, &sym, ts_ms + 1);
+                        if let Ok(o) = binance.place_tp_limit_reduce(&sym, pos.side, &qty_str, &tp_str, &tp_oid).await {
+                            pos.tp_order_id = Some(o.order_id);
+                        }
+                    }
                 }
             }
         }
@@ -773,11 +1093,12 @@ async fn reconcile_live(
             .values()
             .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
             .count();
-        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
-            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+        let slv_max = if pend.sleeve == "A" {
+            state.config.sleeve_a_max_pos
         } else {
-            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+            state.config.sleeve_b_max_pos
         };
+        let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
         state.log_event(
             ts_ms,
             "INFO",
@@ -837,11 +1158,12 @@ pub(super) fn plan_live_pending_slot(
     side: i8,
     new_score: f64,
 ) -> std::result::Result<Option<String>, ()> {
-    let (slv_max, slv_ss_max) = if sleeve == "A" {
-        (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+    let slv_max = if sleeve == "A" {
+        state.config.sleeve_a_max_pos
     } else {
-        (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+        state.config.sleeve_b_max_pos
     };
+    let slv_ss_max = state.config.max_same_side_for(sleeve, side);
     let free_total = state.config.max_total_positions.saturating_sub(state.positions.len());
     let slv_open = state.positions.values().filter(|p| p.sleeve == sleeve).count();
     let slv_same_open = state
@@ -914,11 +1236,12 @@ pub(super) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String
 
     let mut survivors: Vec<(&String, &PendingOrder)> = Vec::new();
     for (sym, pend) in &state.pending {
-        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
-            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+        let slv_max = if pend.sleeve == "A" {
+            state.config.sleeve_a_max_pos
         } else {
-            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+            state.config.sleeve_b_max_pos
         };
+        let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
         let slv_open = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
         let ss_open = state
             .positions
@@ -945,11 +1268,12 @@ pub(super) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String
     let mut kept_slv: HashMap<&str, usize> = HashMap::new();
     let mut kept_ss: HashMap<(&str, i8), usize> = HashMap::new();
     for (sym, pend) in survivors {
-        let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
-            (state.config.sleeve_a_max_pos, state.config.sleeve_a_max_same_side)
+        let slv_max = if pend.sleeve == "A" {
+            state.config.sleeve_a_max_pos
         } else {
-            (state.config.sleeve_b_max_pos, state.config.sleeve_b_max_same_side)
+            state.config.sleeve_b_max_pos
         };
+        let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
         let slv_open = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
         let ss_open = state
             .positions
@@ -1088,14 +1412,20 @@ async fn submit_live_signals(
                     (lim_px - mark_px) / mark_px.max(1e-12) * 100.0
                 };
                 let side_cn = if sig.side == 1 { "买单" } else { "卖单" };
+                let tp_desc = if sig.has_ladder() {
+                    let tp2_pct = (sig.tp2_px - lim_px).abs() / lim_px.max(1e-12) * 100.0;
+                    format!("TP1 +{:.1}% / TP2 +{:.1}%", sig.tp_pct * 100.0, tp2_pct)
+                } else {
+                    format!("TP +{:.1}%", sig.tp_pct * 100.0)
+                };
                 state.log_event(
                     ts_ms,
                     "SIGNAL",
                     &sym,
                     &sig.sleeve,
                     format!(
-                        "[{}] {} 实盘挂{} GTX @ {} × {}（OID {} · SL -{:.1}% / TP +{:.1}%）",
-                        sig.sleeve, sym, side_cn, lim_str, qty_str, ord.order_id, sl_dist * 100.0, sig.tp_pct * 100.0
+                        "[{}] {} 实盘挂{} GTX @ {} × {}（OID {} · SL -{:.1}% / {}）",
+                        sig.sleeve, sym, side_cn, lim_str, qty_str, ord.order_id, sl_dist * 100.0, tp_desc
                     ),
                 );
                 state.pending.insert(
@@ -1109,6 +1439,8 @@ async fn submit_live_signals(
                         dist_to_fill_pct: dist_pct,
                         sl_px: sig.sl_px,
                         tp_px: sig.tp_px,
+                        tp2_px: sig.tp2_px,
+                        tp1_frac: sig.tp1_frac,
                         sl_pct: sl_dist * 100.0,
                         tp_pct: sig.tp_pct * 100.0,
                         expire_hours: sig.expire_bars,
@@ -1209,9 +1541,10 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
         for sym in syms {
             if let Some(pos) = state.positions.remove(&sym) {
                 let px = pos.mark_px;
-                let pnl_g = pos.qty * if pos.side == 1 { px - pos.entry_px } else { pos.entry_px - px };
-                let fee = pos.qty * px * state.config.time_exit_cost;
-                state.record_closed_trade(now, &pos, px, fee, pnl_g, "FLATTEN");
+                let rem_pnl = pos.qty * if pos.side == 1 { px - pos.entry_px } else { pos.entry_px - px };
+                let rem_fee = pos.qty * px * state.config.time_exit_cost;
+                let (c_px, c_fee, c_pnl) = LimitOcoState::combine_exit_with_partial(&pos, px, rem_fee, rem_pnl);
+                state.record_closed_trade(now, &pos, c_px, c_fee, c_pnl, "FLATTEN");
             }
         }
         state.recompute_stats(&HashMap::new(), now, true);
@@ -1267,9 +1600,12 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
             let side: i8 = if live_amt > 0.0 { 1 } else { -1 };
             if let Ok(o) = binance.place_market_close(&sym, side, &qty_str, &oid).await {
                 let ex_px = if o.avg_price > 0.0 { o.avg_price } else { pos.mark_px };
-                let pnl_g = live_amt.abs() * if side == 1 { ex_px - pos.entry_px } else { pos.entry_px - ex_px };
-                let fee = live_amt.abs() * ex_px * state.config.time_exit_cost;
-                state.record_closed_trade(now, &pos, ex_px, fee, pnl_g, "FLATTEN");
+                let rem_pnl = live_amt.abs() * if side == 1 { ex_px - pos.entry_px } else { pos.entry_px - ex_px };
+                let rem_fee = live_amt.abs() * ex_px * state.config.time_exit_cost;
+                let mut pos_for_rec = pos;
+                pos_for_rec.qty = live_amt.abs();
+                let (c_px, c_fee, c_pnl) = LimitOcoState::combine_exit_with_partial(&pos_for_rec, ex_px, rem_fee, rem_pnl);
+                state.record_closed_trade(now, &pos_for_rec, c_px, c_fee, c_pnl, "FLATTEN");
                 closed += 1;
             }
         }

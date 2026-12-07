@@ -188,21 +188,44 @@ export function createLimitOcoView() {
             const fillLeft = prog >= 0 ? 50 : marker;
             const fillW = Math.abs(prog) * 0.5;
             const barCol = prog >= 0 ? "var(--pos)" : "var(--neg)";
-            const ocoTag = p.is_live ? (p.sl_order_id ? "OCO 已保护" : "止损补挂中") : "影子 OCO";
+            const hasLadder = (Number(p.tp2_px) || 0) > 0 && Math.abs((Number(p.tp2_px) || 0) - (Number(p.tp_px) || 0)) > 1e-12;
+            const tp1Done = !!p.tp1_filled;
+            const ocoTag = p.is_live
+              ? (p.sl_order_id ? (hasLadder ? (tp1Done ? "TP1已成 · 冲TP2" : "阶梯 OCO") : "OCO 已保护") : "止损补挂中")
+              : (hasLadder ? (tp1Done ? "影子 · TP1已成" : "影子阶梯") : "影子 OCO");
 
             const qty = Number(p.qty) || 0;
             const entryPx = Number(p.entry_px) || 0;
             const slPx = Number(p.sl_px) || 0;
             const tpPx = Number(p.tp_px) || 0;
+            const tp2Px = Number(p.tp2_px) || 0;
             const baseFee = Number(p.fee_usd) || 0;
             const baseFund = Number(p.funding_usd) || 0;
+            const partPnl = Number(p.partial_realized_pnl) || 0;
+            const partFee = Number(p.partial_exit_fee) || 0;
             const riskBase = Math.max(Number(p.risk_usd) || 0, 1e-9);
-            const slGross = qty * (p.side === 1 ? slPx - entryPx : entryPx - slPx);
-            const tpGross = qty * (p.side === 1 ? tpPx - entryPx : entryPx - tpPx);
-            const slNet = slGross - baseFee - qty * slPx * takerFeeRate + baseFund;
-            const tpNet = tpGross - baseFee - qty * tpPx * makerFeeRate + baseFund;
+            const slGross = partPnl + qty * (p.side === 1 ? slPx - entryPx : entryPx - slPx);
+            const slNet = slGross - baseFee - partFee - qty * slPx * takerFeeRate + baseFund;
+            let tpNet = 0;
+            if (hasLadder && !tp1Done) {
+              const frac1 = (Number(p.tp1_frac) || 0.5);
+              const q1 = (Number(p.tp1_qty) || 0) > 0 ? Number(p.tp1_qty) : qty * frac1;
+              const q2 = Math.max(0, qty - q1);
+              const g1 = q1 * (p.side === 1 ? tpPx - entryPx : entryPx - tpPx);
+              const g2 = q2 * (p.side === 1 ? tp2Px - entryPx : entryPx - tp2Px);
+              tpNet = g1 + g2 - baseFee - (q1 * tpPx + q2 * tp2Px) * makerFeeRate + baseFund;
+            } else if (hasLadder && tp1Done) {
+              const g2 = qty * (p.side === 1 ? tp2Px - entryPx : entryPx - tp2Px);
+              tpNet = partPnl + g2 - baseFee - partFee - qty * tp2Px * makerFeeRate + baseFund;
+            } else {
+              const tpGross = qty * (p.side === 1 ? tpPx - entryPx : entryPx - tpPx);
+              tpNet = tpGross - baseFee - qty * tpPx * makerFeeRate + baseFund;
+            }
             const slR = slNet / riskBase;
             const tpR = tpNet / riskBase;
+            const tpPxLabel = hasLadder
+              ? (tp1Done ? `TP2 ${fmtPx(tp2Px)} (TP1✓)` : `TP1 ${fmtPx(tpPx)} / TP2 ${fmtPx(tp2Px)}`)
+              : `TP ${fmtPx(tpPx)}`;
 
             return `
               <div class="ap-pos-row">
@@ -213,7 +236,7 @@ export function createLimitOcoView() {
                       <span>${esc(symShort)}</span>
                       <span class="pill ${p.side === 1 ? "pos" : "neg"}">${p.side === 1 ? "做多" : "做空"}</span>
                     </div>
-                    <div class="ap-coin-sub">策略 ${esc(p.sleeve)} · <span class="${p.is_live && !p.sl_order_id ? "warn" : ""}">${ocoTag}</span></div>
+                    <div class="ap-coin-sub">策略 ${esc(p.sleeve)} · <span class="${p.is_live && !p.sl_order_id ? "warn" : tp1Done ? "pos" : ""}">${ocoTag}</span></div>
                   </div>
                 </div>
 
@@ -231,10 +254,10 @@ export function createLimitOcoView() {
                   <div class="ap-oco-bounds">
                     <div class="ap-oco-end">
                       <span class="ap-oco-px">SL ${fmtPx(p.sl_px)}</span>
-                      <span class="ap-oco-pnl neg">${fmtSignedUsd(slNet, 0)} <span class="r-tag">(${slR >= 0 ? "+" : ""}${fmtNum(slR, 2)}R)</span></span>
+                      <span class="ap-oco-pnl ${slNet >= 0 ? "pos" : "neg"}">${fmtSignedUsd(slNet, 0)} <span class="r-tag">(${slR >= 0 ? "+" : ""}${fmtNum(slR, 2)}R)</span></span>
                     </div>
                     <div class="ap-oco-end right">
-                      <span class="ap-oco-px">TP ${fmtPx(p.tp_px)}</span>
+                      <span class="ap-oco-px">${tpPxLabel}</span>
                       <span class="ap-oco-pnl pos">${fmtSignedUsd(tpNet, 0)} <span class="r-tag">(${tpR >= 0 ? "+" : ""}${fmtNum(tpR, 2)}R)</span></span>
                     </div>
                   </div>
@@ -267,14 +290,28 @@ export function createLimitOcoView() {
             <tbody>
               ${pendList.map((o) => {
                 const oQty = Number(o.order_qty) || 0;
+                const hasLad = (Number(o.tp2_px) || 0) > 0 && Math.abs((Number(o.tp2_px) || 0) - (Number(o.tp_px) || 0)) > 1e-12;
                 let estHtml = "";
                 if (oQty > 0) {
                   const slEst = oQty * (o.side === 1 ? o.sl_px - o.limit_px : o.limit_px - o.sl_px)
                     - oQty * o.limit_px * makerFeeRate - oQty * o.sl_px * takerFeeRate;
-                  const tpEst = oQty * (o.side === 1 ? o.tp_px - o.limit_px : o.limit_px - o.tp_px)
-                    - oQty * o.limit_px * makerFeeRate - oQty * o.tp_px * makerFeeRate;
+                  let tpEst = 0;
+                  if (hasLad) {
+                    const f1 = Number(o.tp1_frac) || 0.5;
+                    const q1 = oQty * f1;
+                    const q2 = oQty - q1;
+                    tpEst = q1 * (o.side === 1 ? o.tp_px - o.limit_px : o.limit_px - o.tp_px)
+                      + q2 * (o.side === 1 ? o.tp2_px - o.limit_px : o.limit_px - o.tp2_px)
+                      - oQty * o.limit_px * makerFeeRate - (q1 * o.tp_px + q2 * o.tp2_px) * makerFeeRate;
+                  } else {
+                    tpEst = oQty * (o.side === 1 ? o.tp_px - o.limit_px : o.limit_px - o.tp_px)
+                      - oQty * o.limit_px * makerFeeRate - oQty * o.tp_px * makerFeeRate;
+                  }
                   estHtml = `<div style="font-size:11px;margin-top:2px"><span class="neg">${fmtSignedUsd(slEst, 0)}</span> / <span class="pos">${fmtSignedUsd(tpEst, 0)}</span></div>`;
                 }
+                const tpPxHtml = hasLad
+                  ? `<span class="pos">${fmtPx(o.tp_px)} / ${fmtPx(o.tp2_px)}</span>`
+                  : `<span class="pos">${fmtPx(o.tp_px)}</span>`;
                 return `
                   <tr>
                     <td><span class="pill ${o.sleeve === "A" ? "warn" : "blue"}">${esc(o.sleeve)}</span> <b>${esc(o.symbol.replace("USDT", ""))}</b></td>
@@ -282,7 +319,7 @@ export function createLimitOcoView() {
                     <td class="num info">${fmtPx(o.limit_px)}</td>
                     <td class="num">${fmtPx(o.mark_px)}</td>
                     <td class="num warn">${fmtPct(o.dist_to_fill_pct, 2)}</td>
-                    <td class="num"><div><span class="neg">${fmtPx(o.sl_px)}</span> / <span class="pos">${fmtPx(o.tp_px)}</span></div>${estHtml}</td>
+                    <td class="num"><div><span class="neg">${fmtPx(o.sl_px)}</span> / ${tpPxHtml}</div>${estHtml}</td>
                     <td class="mono muted">${o.age_hours}h/${o.expire_hours}h</td>
                   </tr>
                 `;
@@ -385,7 +422,7 @@ export function createLimitOcoView() {
                       <td class="mono muted">${fmtBj(t.exit_ts)}</td>
                       <td><span class="pill ${t.sleeve === "A" ? "warn" : "blue"}">${esc(t.sleeve)}</span> <b>${esc(t.symbol.replace("USDT", ""))}</b></td>
                       <td><span class="pill ${t.side === 1 ? "pos" : "neg"}">${t.side === 1 ? "多" : "空"}</span></td>
-                      <td><span class="pill ${t.reason === "TP" ? "pos" : t.reason === "SL" || t.reason === "FILL_BAR_SL" ? "neg" : ""}">${esc(t.reason)}</span></td>
+                      <td><span class="pill ${t.reason === "TP" ? "pos" : t.reason === "SL" || t.reason === "FILL_BAR_SL" ? "neg" : (t.reason && t.reason.startsWith("TP1+") ? (t.net_pnl >= 0 ? "pos" : "warn") : "")}">${esc(t.reason)}</span></td>
                       <td class="num">${fmtPx(t.entry_px)} → ${fmtPx(t.exit_px)}</td>
                       <td class="num">${slipCell}</td>
                       <td class="num muted">${t.hold_hours}h</td>
@@ -410,7 +447,7 @@ export function createLimitOcoView() {
         ${eventsPage.rows.map((e) => `
           <div class="feed-item">
             <span class="feed-ts">${fmtBj(e.ts)}</span>
-            <span><span class="pill ${e.kind === "TP" || e.kind === "FILL" ? "pos" : e.kind === "SL" || e.kind === "ERROR" ? "neg" : e.kind === "SIGNAL" ? "blue" : ""}">${esc(e.kind)}</span></span>
+            <span><span class="pill ${e.kind === "TP" || e.kind === "TP1" || e.kind === "FILL" ? "pos" : e.kind === "SL" || e.kind === "ERROR" ? "neg" : e.kind === "SIGNAL" ? "blue" : ""}">${esc(e.kind)}</span></span>
             <span>${esc(e.msg)}</span>
           </div>
         `).join("")}
@@ -555,7 +592,7 @@ export function createLimitOcoView() {
 
           <div class="ap-bento-card" style="gap:10px">
             <div class="ap-hero-top">
-              <span class="ap-eyebrow">双策略引擎 V2.2</span>
+              <span class="ap-eyebrow">双策略引擎 V2.3</span>
               <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
                 ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
               </button>
@@ -566,7 +603,7 @@ export function createLimitOcoView() {
                 <span class="pill warn">${slvA.open || 0}/${slvA.max || 3} 仓</span>
               </div>
               <div class="ap-sleeve-meta">
-                <span>2.8ATR / 1.2R · ${slvA.trades || 0} 笔</span>
+                <span>2.8ATR · 阶梯 ${cfg.a_tp1_rr ?? 1.2}R/${cfg.a_tp2_rr ?? 1.8}R (多${cfg.sleeve_a_max_same_side ?? 2}/空${cfg.sleeve_a_max_same_side_short ?? 3}) · ${slvA.trades || 0} 笔</span>
                 <b class="${signCls(slvA.sum_r)}">${slvA.sum_r >= 0 ? "+" : ""}${fmtNum(slvA.sum_r || 0, 2)}R</b>
               </div>
             </div>
@@ -733,7 +770,7 @@ export function createLimitOcoView() {
       <div class="ap-page-head">
         <div>
           <h1 class="ap-page-title">策略与风控设置</h1>
-          <div class="ap-page-sub">Limit-OCO V2.2 · 全仓单向持仓 · 影子与实盘账本完全隔离</div>
+          <div class="ap-page-sub">Limit-OCO V2.3 · 全仓单向持仓 · A 空同向3槽 + 阶梯止盈 1.2R/1.8R · 影子与实盘账本完全隔离</div>
         </div>
       </div>
 
@@ -769,7 +806,7 @@ export function createLimitOcoView() {
             <div class="ap-card-head">
               <div>
                 <h2 class="ap-card-title">精细参数</h2>
-                <div class="ap-card-sub">策略 A (2.8ATR/1.2R) + 策略 B 高胜率正费率 (4.5ATR/0.40R)</div>
+                <div class="ap-card-sub">策略 A (2.8ATR · 纯Maker阶梯 1.2R/1.8R · 多2/空3) + 策略 B 高胜率正费率 (4.5ATR/0.40R)</div>
               </div>
               <button type="button" class="pm-btn sm" id="lo-btn-def">恢复 1.0x 默认</button>
             </div>
@@ -780,6 +817,10 @@ export function createLimitOcoView() {
               <div class="field"><label>总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 4.5}" /></div>
               <div class="field"><label>A 最大止损 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
               <div class="field"><label>B 最大止损 (%)</label><input id="lo-f-bmaxsl" type="number" step="1" min="6" max="30" value="${((cfg.b_max_sl_pct ?? 0.20) * 100).toFixed(1)}" /></div>
+              <div class="field"><label>A 阶梯 TP1 (R)</label><input id="lo-f-atp1" type="number" step="0.1" min="0.4" max="5" value="${(cfg.a_tp1_rr ?? 1.2).toFixed(1)}" /></div>
+              <div class="field"><label>A 阶梯 TP2 (R)</label><input id="lo-f-atp2" type="number" step="0.1" min="0" max="8" value="${(cfg.a_tp2_rr ?? 1.8).toFixed(1)}" /></div>
+              <div class="field"><label>A 多单同向上限</label><input id="lo-f-assl" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side ?? 2}" /></div>
+              <div class="field"><label>A 空单同向上限</label><input id="lo-f-asss" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side_short ?? 3}" /></div>
               <div class="field"><label>单币冷却 (h)</label><input id="lo-f-cool" type="number" step="6" min="0" max="240" value="${cfg.cooldown_hours ?? 72}" /></div>
               <div class="field"><label>UTC 日内熔断 (R)</label><input id="lo-f-brk" type="number" step="0.5" min="0" max="20" value="${cfg.daily_loss_limit_r ?? 6.0}" /></div>
               <div class="field"><label>B 跑飞撤单 (%)</label><input id="lo-f-brun" type="number" step="5" min="10" max="100" value="${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}" /></div>
@@ -790,7 +831,7 @@ export function createLimitOcoView() {
             </div>
             <div class="check-grid">
               <label class="check-row"><div><strong>复利滚存</strong><small>1R 随权益自动缩放</small></div><input id="lo-f-comp" type="checkbox" ${cfg.compounding !== false ? "checked" : ""} /></label>
-              <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>2.8ATR / 1.2R · 最多 3 仓</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
+              <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>2.8ATR · 阶梯 1.2R/1.8R · 最多 3 仓</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
               <label class="check-row"><div><strong>策略 B · 3d 急拉空</strong><small>4.5ATR / 0.40R · 正费率</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
             </div>
           </section>
@@ -833,12 +874,16 @@ export function createLimitOcoView() {
       const posLev = Math.max(0.5, Number(document.getElementById("lo-f-poslev")?.value) || 1.5);
       const grossLev = Math.max(1, Number(document.getElementById("lo-f-grosslev")?.value) || 4.5);
       const brkR = Math.max(0, Number(document.getElementById("lo-f-brk")?.value) || 6.0);
+      const aTp1 = Math.max(0.4, Number(document.getElementById("lo-f-atp1")?.value) || 1.2);
+      const aTp2 = Math.max(0, Number(document.getElementById("lo-f-atp2")?.value) || 0);
+      const aBlendR = aTp2 > aTp1 ? 0.5 * (aTp1 + aTp2) : aTp1;
+      const aTpLbl = aTp2 > aTp1 ? `策略 A 阶梯 (${aTp1.toFixed(1)}/${aTp2.toFixed(1)}R)` : `策略 A 止盈 (${aTp1.toFixed(1)}R)`;
       const oneR = cap * rpt;
       const sim = document.getElementById("lo-sim");
       if (sim) {
         sim.innerHTML = `
           <div class="ap-kv"><span class="k">单笔止损 (1R)</span><span class="v warn">-${fmtUsd(oneR)}</span></div>
-          <div class="ap-kv"><span class="k">策略 A 止盈 (1.2R)</span><span class="v pos">+${fmtUsd(oneR * 1.2)}</span></div>
+          <div class="ap-kv"><span class="k">${aTpLbl}</span><span class="v pos">+${fmtUsd(oneR * aBlendR)}</span></div>
           <div class="ap-kv"><span class="k">策略 B 止盈 (0.40R)</span><span class="v info">+${fmtUsd(oneR * 0.4)}</span></div>
           <div class="ap-kv"><span class="k">单仓 / 总名义</span><span class="v">${fmtUsd(cap * posLev, 0)} / ${fmtUsd(cap * grossLev, 0)}</span></div>
           <div class="ap-kv"><span class="k">日内熔断 (-${fmtNum(brkR, 1)}R)</span><span class="v neg">-${fmtUsd(oneR * brkR)}</span></div>
@@ -847,7 +892,7 @@ export function createLimitOcoView() {
     };
     updateSim();
 
-    ["lo-f-cap", "lo-f-rpt", "lo-f-poslev", "lo-f-grosslev", "lo-f-brk"].forEach((id) => {
+    ["lo-f-cap", "lo-f-rpt", "lo-f-poslev", "lo-f-grosslev", "lo-f-brk", "lo-f-atp1", "lo-f-atp2"].forEach((id) => {
       document.getElementById(id)?.addEventListener("input", updateSim);
     });
 
@@ -902,6 +947,10 @@ export function createLimitOcoView() {
       }
       document.getElementById("lo-f-maxsl").value = "14.0";
       document.getElementById("lo-f-bmaxsl").value = "20.0";
+      document.getElementById("lo-f-atp1").value = "1.2";
+      document.getElementById("lo-f-atp2").value = "1.8";
+      document.getElementById("lo-f-assl").value = "2";
+      document.getElementById("lo-f-asss").value = "3";
       document.getElementById("lo-f-cool").value = "72";
       document.getElementById("lo-f-brk").value = "6.0";
       document.getElementById("lo-f-brun").value = "60";
@@ -914,6 +963,11 @@ export function createLimitOcoView() {
 
     document.getElementById("lo-btn-save")?.addEventListener("click", () => {
       const bMax = parseInt(document.getElementById("lo-f-bmax")?.value || "2", 10);
+      const aSsLong = parseInt(document.getElementById("lo-f-assl")?.value || "2", 10);
+      const aSsShort = parseInt(document.getElementById("lo-f-asss")?.value || "3", 10);
+      const aTp1 = Number(document.getElementById("lo-f-atp1")?.value) || 1.2;
+      const aTp2Raw = Number(document.getElementById("lo-f-atp2")?.value);
+      const aTp2 = Number.isFinite(aTp2Raw) ? aTp2Raw : 1.8;
       const payload = {
         risk_tier: document.getElementById("lo-f-tier")?.value || "1.0x",
         capital: Number(document.getElementById("lo-f-cap")?.value) || 10000,
@@ -922,6 +976,10 @@ export function createLimitOcoView() {
         max_total_gross_lev: Number(document.getElementById("lo-f-grosslev")?.value) || 4.5,
         max_sl_pct: (Number(document.getElementById("lo-f-maxsl")?.value) || 14) / 100,
         b_max_sl_pct: (Number(document.getElementById("lo-f-bmaxsl")?.value) || 20) / 100,
+        a_tp1_rr: aTp1,
+        a_tp2_rr: aTp2,
+        sleeve_a_max_same_side: aSsLong,
+        sleeve_a_max_same_side_short: aSsShort,
         cooldown_hours: parseInt(document.getElementById("lo-f-cool")?.value || "72", 10),
         daily_loss_limit_r: Number(document.getElementById("lo-f-brk")?.value) || 6.0,
         b_pend_runaway_frac: (Number(document.getElementById("lo-f-brun")?.value) || 60) / 100,

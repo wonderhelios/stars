@@ -12,10 +12,13 @@ mod web_tests {
     use tower::ServiceExt;
 
     fn test_state(token: Option<&str>) -> (AppState, PathBuf) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
         let dir = std::env::temp_dir().join(format!(
-            "stars_web_test_{}_{}",
+            "stars_web_test_{}_{}_{}",
             std::process::id(),
-            crate::limitoco::now_ms()
+            crate::limitoco::now_ms(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::create_dir_all(&dir);
         let shadow_path = dir.join("limitoco_shadow.json");
@@ -112,6 +115,10 @@ mod web_tests {
                             "capital": 25000.0,
                             "daily_loss_limit_r": 6.0,
                             "b_pend_runaway_frac": 0.60,
+                            "sleeve_a_max_same_side": 2,
+                            "sleeve_a_max_same_side_short": 3,
+                            "a_tp1_rr": 1.2,
+                            "a_tp2_rr": 1.8,
                             "sleeve_b_max_pos": 3,
                             "max_total_positions": 6
                         })
@@ -125,6 +132,10 @@ mod web_tests {
         let sv = read_json(save).await;
         assert_eq!(sv["ok"], true);
         assert_eq!(sv["config"]["risk_tier"], "1.5x");
+        assert_eq!(sv["config"]["sleeve_a_max_same_side"], 2);
+        assert_eq!(sv["config"]["sleeve_a_max_same_side_short"], 3);
+        assert_eq!(sv["config"]["a_tp1_rr"], 1.2);
+        assert_eq!(sv["config"]["a_tp2_rr"], 1.8);
         assert_eq!(sv["config"]["sleeve_b_max_pos"], 3);
         assert_eq!(sv["config"]["b_pend_runaway_frac"], 0.6);
 

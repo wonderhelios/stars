@@ -7,13 +7,13 @@
 //!   - `/fapi/v1/premiumIndex`（实时标记价与资金费率，每 60s 盯市）
 //!   - `/fapi/v1/fundingRate`（严格 `< bar_close` 已结算资金费率 + 持仓真实资金费现金流）
 //!
-//! 策略核心参数（与 35 个月跨牛熊回测 & 2024 盲测牛市 100% 对齐，高胜率 52.4% / 中位持仓 12h / 3 年最大连亏仅 8 笔）：
-//!   - 标的池：加密货币 + 大宗商品（金银油气铜），排除美股永续；每整点动态取 7 日日均成交额 Top-80（>= $15M），排除 72h 内单小时振幅 >= 35% 标的
-//!   - 策略 A（7d 趋势突破，最多 3 仓 / 同向最多 2 仓 / 冷却 72h）：
+//! 策略核心参数（V2.3 · 35 个月跨牛熊回测 & 2024 盲测牛市 100% 对齐，Std +1123% / Sh 2.27 / DD 22.5%，6/6 半年全正）：
+//!   - 标的池：加密货币 + 大宗商品（金银油气铜，含 XAUTUSDT），排除美股永续；每整点动态取 7 日日均成交额 Top-80（>= $15M），排除 72h 内单小时振幅 >= 35% 标的
+//!   - 策略 A（7d 趋势突破，最多 3 仓 / 做多同向最多 2 仓 / 做空同向最多 3 仓 [G6 保护下] / 冷却 72h）：
 //!     - 168h 通道新突破 + 放量 >= 1.3x 24h 均量
 //!     - 做多：个币 & BTC 均 > EMA168 且 > EMA336，且资金费 <= +0.5bp
-//!     - 做空：个币 & BTC 均 < EMA168，且资金费 >= 0
-//!     - 纯 Maker GTX 限价 `close ∓ 0.15*ATR24`（12h 过期）；SL `2.8*ATR24`（0.5%~14%），TP `1.2R`，最长持仓 `168h`
+//!     - 做空：个币 & BTC 均 < EMA168，BTC 24h > -6%（G6 防地板追空），且资金费 >= 0
+//!     - 纯 Maker GTX 限价 `close ∓ 0.15*ATR24`（12h 过期）；SL `2.8*ATR24`（0.5%~14%，静默原位硬止损），纯 Maker 两段阶梯止盈 `50% @ 1.2R + 50% @ 1.8R`，最长持仓 `168h`
 //!   - 策略 B（空头反弹急拉做空，最多 2 仓 / 仅做空 / 冷却 72h）：
 //!     - `close < EMA336` + 72h 涨幅 >= +6% + 因果日线采样 `RSI(2) >= 90` + 正资金费率 `funding >= 0`
 //!     - 纯 Maker GTX 挂卖 `close + 0.20*ATR24`（12h 过期；未成交先走 >= 60% 止盈距离则半途跑飞撤单）；SL `4.5*ATR24`（0.5%~20%），高胜率 TP `0.40R`，最长持仓 `96h`
@@ -25,13 +25,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 86_400_000;
 pub const STRATEGY_ID: &str = "binance_limit_oco_ab_v2_ultrawr";
-pub const ENGINE_VERSION: &str = "v2.2-rust-ultrawr-dyn80-b45tp40-free2x";
+pub const ENGINE_VERSION: &str = "v2.3-rust-ultrawr-dyn80-ss3short-lad1218";
 pub(crate) const FAPI_BASE_DEFAULT: &str = "https://fapi.binance.com";
 pub(crate) const MAX_BARS_CACHE: usize = 700;
 pub(crate) const COLD_FETCH_LIMIT: usize = 650;
 
 pub(crate) const COMMODITY_SYMBOLS: &[&str] = &[
-    "XAUUSDT", "XAGUSDT", "CLUSDT", "BZUSDT", "NATGASUSDT", "COPPERUSDT", "PAXGUSDT",
+    "XAUUSDT", "XAUTUSDT", "XAGUSDT", "CLUSDT", "BZUSDT", "NATGASUSDT", "COPPERUSDT", "PAXGUSDT",
     "XPTUSDT", "XPDUSDT",
 ];
 

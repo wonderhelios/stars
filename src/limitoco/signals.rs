@@ -275,7 +275,6 @@ pub fn detect_sleeve_a(
     const LOOKBACK: usize = 168;
     const LIMIT_ATR: f64 = 0.15;
     const SL_ATR: f64 = 2.8;
-    const TP_RR: f64 = 1.2;
     const VOL_MULT: f64 = 1.3;
 
     if idx < 340 || idx >= bars.len() {
@@ -342,7 +341,17 @@ pub fn detect_sleeve_a(
     }
     let r = SL_ATR * atr;
     let sl = if side == 1 { lim - r } else { lim + r };
-    let tp = if side == 1 { lim + TP_RR * r } else { lim - TP_RR * r };
+    let tp = if side == 1 { lim + cfg.a_tp1_rr * r } else { lim - cfg.a_tp1_rr * r };
+    let (tp2_px, tp1_frac) = if cfg.a_has_ladder() {
+        let raw_tp2 = if side == 1 { lim + cfg.a_tp2_rr * r } else { lim - cfg.a_tp2_rr * r };
+        if raw_tp2 > 0.0 {
+            (raw_tp2, cfg.a_tp1_frac)
+        } else {
+            (0.0, 1.0)
+        }
+    } else {
+        (0.0, 1.0)
+    };
     let sl_pct = (lim - sl).abs() / lim;
     if sl_pct < cfg.min_sl_pct || sl_pct > cfg.max_sl_pct {
         return (None, "a_sl_rejected");
@@ -358,6 +367,8 @@ pub fn detect_sleeve_a(
             limit_px: lim,
             sl_px: sl,
             tp_px: tp,
+            tp2_px,
+            tp1_frac,
             expire_bars: 12,
             max_hold_bars: 168,
             score: vol_ratio,
@@ -430,6 +441,8 @@ pub fn detect_sleeve_b(
             limit_px: lim,
             sl_px: sl,
             tp_px: tp,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             expire_bars: 12,
             max_hold_bars: 96,
             score: ret72.abs(),

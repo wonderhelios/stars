@@ -244,6 +244,8 @@ mod tests {
                 dist_to_fill_pct: 1.0,
                 sl_px: 95.0,
                 tp_px: 107.8,
+                tp2_px: 0.0,
+                tp1_frac: 1.0,
                 sl_pct: 4.04,
                 tp_pct: 8.89,
                 expire_hours: 12,
@@ -309,10 +311,15 @@ mod tests {
             entry_px: 100.0,
             mark_px: 100.0,
             qty: 20.0,
+            orig_qty: 20.0,
             notional: 2000.0,
             risk_usd: 100.0,
             sl_px: 105.0,
             tp_px: 92.5,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            tp1_qty: 20.0,
+            tp2_qty: 0.0,
             sl_pct: 5.0,
             tp_pct: 7.5,
             max_hold_bars: 96,
@@ -327,6 +334,12 @@ mod tests {
             reason: "test".into(),
             sl_order_id: None,
             tp_order_id: None,
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
             is_live: false,
         };
         for k in 1..=5 {
@@ -348,6 +361,8 @@ mod tests {
             limit_px: 0.045752,
             sl_px: 0.048928,
             tp_px: 0.040988,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             expire_bars: 12,
             max_hold_bars: 96,
             score: 0.126,
@@ -375,6 +390,8 @@ mod tests {
             limit_px: 100.0,
             sl_px: 95.0,
             tp_px: 111.0,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             expire_bars: 12,
             max_hold_bars: 168,
             score: 2.0,
@@ -399,6 +416,8 @@ mod tests {
             limit_px: 0.045752,
             sl_px: 0.048928,
             tp_px: 0.040988,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             expire_bars: 12,
             max_hold_bars: 96,
             score: 0.126,
@@ -446,6 +465,8 @@ mod tests {
             limit_px: 100.0,
             sl_px: 111.11,
             tp_px: 90.0,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             expire_bars: 12,
             max_hold_bars: 96,
             score: 0.10,
@@ -464,6 +485,8 @@ mod tests {
             limit_px: 100.0,
             sl_px: 108.33,
             tp_px: 90.0,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             expire_bars: 12,
             max_hold_bars: 168,
             score: 3.0,
@@ -631,10 +654,15 @@ mod tests {
             entry_px: 100.0,
             mark_px: 100.0,
             qty: 1.0,
+            orig_qty: 1.0,
             notional: 100.0,
             risk_usd: 10.0,
             sl_px: 110.0,
             tp_px: 96.0,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            tp1_qty: 1.0,
+            tp2_qty: 0.0,
             sl_pct: 10.0,
             tp_pct: 4.0,
             max_hold_bars: 96,
@@ -649,6 +677,12 @@ mod tests {
             reason: "t".into(),
             sl_order_id: Some(1),
             tp_order_id: Some(2),
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
             is_live: true,
         };
         let mk_pend = |sym: &str, slv: &str, score: f64| PendingOrder {
@@ -660,6 +694,8 @@ mod tests {
             dist_to_fill_pct: 1.0,
             sl_px: 110.0,
             tp_px: 97.4,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
             sl_pct: 8.9,
             tp_pct: 3.56,
             expire_hours: 12,
@@ -781,10 +817,15 @@ mod tests {
             entry_px: 0.00839,
             mark_px: 0.0096093,
             qty: 290_010.0,
+            orig_qty: 290_010.0,
             notional: 290_010.0 * 0.00839,
             risk_usd: 181.6,
             sl_px: 0.00902,
             tp_px: 0.00813,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            tp1_qty: 290_010.0,
+            tp2_qty: 0.0,
             sl_pct: 0.075,
             tp_pct: 0.031,
             max_hold_bars: 96,
@@ -799,6 +840,12 @@ mod tests {
             reason: "test".into(),
             sl_order_id: None,
             tp_order_id: None,
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
             is_live: true,
         };
         let pnl_sl = short_pos.qty * (short_pos.entry_px - 0.0096093);
@@ -818,6 +865,8 @@ mod tests {
             sl_px: 95_000.0,
             tp_px: 106_000.0,
             qty: 0.1,
+            orig_qty: 0.1,
+            tp1_qty: 0.1,
             ..short_pos
         };
         st.record_closed_trade(t0 + 2 * HOUR_MS, &long_pos, 106_000.0, 2.12, 600.0, "TP");
@@ -867,10 +916,15 @@ mod tests {
             entry_px: 0.7881,
             mark_px: 0.78764302,
             qty: 6930.5,
+            orig_qty: 6930.5,
             notional: 5461.92705,
             risk_usd: 293.0296251062077,
             sl_px: 0.8303811665978224,
             tp_px: 0.7372896458376238,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            tp1_qty: 6930.5,
+            tp2_qty: 0.0,
             sl_pct: 5.364949447763269,
             tp_pct: 6.447196315489941,
             max_hold_bars: 168,
@@ -885,6 +939,12 @@ mod tests {
             reason: "test".into(),
             sl_order_id: None,
             tp_order_id: None,
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
             is_live: true,
         };
         st.total_fees += pos.fee_usd;
@@ -1052,5 +1112,445 @@ mod tests {
         assert_eq!(near2, 1);
         assert!(rows2.iter().any(|r| r.symbol == "NEARUSDT" && r.status == "blocked" && r.blocker == "暴跌防追空"));
         assert!(rows2.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "near"));
+    }
+
+    #[test]
+    fn xaut_is_classified_as_commodity() {
+        let xaut = json!({
+            "symbol": "XAUTUSDT",
+            "status": "TRADING",
+            "contractType": "PERPETUAL",
+            "quoteAsset": "USDT"
+        });
+        assert_eq!(classify_binance_contract(&xaut), "commodity");
+    }
+
+    #[test]
+    fn sleeve_a_asymmetric_same_side_caps_long2_short3() {
+        use super::live_exec::{excess_live_pending_to_cancel, plan_live_pending_slot};
+
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), 1_735_689_600_000);
+        assert_eq!(st.config.max_same_side_for("A", 1), 2);
+        assert_eq!(st.config.max_same_side_for("A", -1), 3);
+        assert_eq!(st.config.max_same_side_for("B", -1), 2);
+
+        let mk_pos = |sym: &str, side: i8| OpenPosition {
+            sleeve: "A".into(),
+            symbol: sym.into(),
+            asset_class: "crypto".into(),
+            side,
+            entry_ts: 1,
+            last_fund_ts: 1,
+            entry_px: 100.0,
+            mark_px: 100.0,
+            qty: 1.0,
+            orig_qty: 1.0,
+            notional: 100.0,
+            risk_usd: 10.0,
+            sl_px: if side == 1 { 95.0 } else { 105.0 },
+            tp_px: if side == 1 { 106.0 } else { 94.0 },
+            tp2_px: if side == 1 { 109.0 } else { 91.0 },
+            tp1_frac: 0.5,
+            tp1_qty: 0.5,
+            tp2_qty: 0.5,
+            sl_pct: 5.0,
+            tp_pct: 6.0,
+            max_hold_bars: 168,
+            max_hold_hours: 168,
+            hold_bars: 1,
+            hold_hours: 1,
+            fee_usd: 0.0,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "t".into(),
+            sl_order_id: Some(1),
+            tp_order_id: Some(2),
+            tp2_order_id: Some(3),
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
+            is_live: true,
+        };
+        let mk_pend = |sym: &str, side: i8, score: f64| PendingOrder {
+            sleeve: "A".into(),
+            symbol: sym.into(),
+            side,
+            limit_px: 100.0,
+            mark_px: 100.0,
+            dist_to_fill_pct: 0.5,
+            sl_px: if side == 1 { 95.0 } else { 105.0 },
+            tp_px: if side == 1 { 106.0 } else { 94.0 },
+            tp2_px: if side == 1 { 109.0 } else { 91.0 },
+            tp1_frac: 0.5,
+            sl_pct: 5.0,
+            tp_pct: 6.0,
+            expire_hours: 12,
+            max_hold_bars: 168,
+            age_hours: 1,
+            score,
+            funding_bp: 0.0,
+            created_ts: 1,
+            reason: "t".into(),
+            exchange_order_id: Some(10),
+            client_order_id: Some("cid".into()),
+            order_qty: 1.0,
+        };
+
+        // 2 open A shorts -> STILL 1 short slot free (short cap=3) -> free_2x allows 2 racing shorts!
+        st.positions.insert("S1".into(), mk_pos("S1", -1));
+        st.positions.insert("S2".into(), mk_pos("S2", -1));
+        assert_eq!(plan_live_pending_slot(&st, "A", -1, 2.0), Ok(None));
+        st.pending.insert("PS1".into(), mk_pend("PS1", -1, 2.0));
+        assert_eq!(plan_live_pending_slot(&st, "A", -1, 2.5), Ok(None));
+        st.pending.insert("PS2".into(), mk_pend("PS2", -1, 2.5));
+        assert_eq!(excess_live_pending_to_cancel(&st), Vec::<String>::new());
+
+        // 3rd A short opens -> now 3/3 short slots full -> all remaining short pendings cancel
+        st.positions.insert("S3".into(), mk_pos("S3", -1));
+        assert_eq!(plan_live_pending_slot(&st, "A", -1, 9.0), Err(()));
+        let mut canc = excess_live_pending_to_cancel(&st);
+        canc.sort();
+        assert_eq!(canc, vec!["PS1".to_string(), "PS2".to_string()]);
+
+        // Now verify Long stays capped at 2!
+        st.positions.clear();
+        st.pending.clear();
+        st.positions.insert("L1".into(), mk_pos("L1", 1));
+        st.positions.insert("L2".into(), mk_pos("L2", 1));
+        assert_eq!(plan_live_pending_slot(&st, "A", 1, 9.0), Err(()));
+        st.pending.insert("PL1".into(), mk_pend("PL1", 1, 3.0));
+        assert_eq!(excess_live_pending_to_cancel(&st), vec!["PL1".to_string()]);
+    }
+
+    #[test]
+    fn sleeve_a_v23_signal_emits_12_18_ladder_and_degrades_when_disabled() {
+        let t0 = 1_735_689_600_000i64;
+        let mut closes = vec![100.0; 360];
+        // Gentle uptrend above EMA168 & EMA336, then breakout bar at idx 359
+        for i in 0..359 {
+            closes[i] = 100.0 + (i as f64) * 0.05;
+        }
+        closes[359] = closes[358] + 2.5;
+        let mut bars = make_bars(&closes, 0.008, 2_000_000.0, t0);
+        bars[359].quote_volume = 5_000_000.0; // > 1.3x avg_qv24
+        let ind = compute_indicators(&bars, &[(t0 + 350 * HOUR_MS, 0.0)], 0.35, 72);
+        let btc_bull = BtcRegime {
+            bar_ts: bars[359].open_time_ms,
+            price: 100_000.0,
+            ema168: 95_000.0,
+            ema336: 90_000.0,
+            bull_ok: true,
+            short_ok: false,
+            ret24h: 0.02,
+            crash_guard_active: false,
+            funding_rate: 0.0,
+            label: "多头".into(),
+        };
+
+        let cfg = LimitOcoConfig::default();
+        assert!(cfg.a_has_ladder());
+        let (sig_opt, tag) = detect_sleeve_a("SOLUSDT", &bars, &ind, 359, &btc_bull, &cfg);
+        assert_eq!(tag, "ok");
+        let sig = sig_opt.expect("expected Sleeve A ladder signal");
+        assert!(sig.has_ladder());
+        let r = (sig.limit_px - sig.sl_px).abs();
+        assert!((sig.tp_px - (sig.limit_px + 1.2 * r)).abs() < 1e-9);
+        assert!((sig.tp2_px - (sig.limit_px + 1.8 * r)).abs() < 1e-9);
+        assert!((sig.tp1_frac - 0.50).abs() < 1e-9);
+
+        // When a_tp2_rr <= a_tp1_rr, cleanly falls back to single TP
+        let mut cfg_single = cfg.clone();
+        cfg_single.a_tp2_rr = 0.0;
+        assert!(!cfg_single.a_has_ladder());
+        let (sig2_opt, _) = detect_sleeve_a("SOLUSDT", &bars, &ind, 359, &btc_bull, &cfg_single);
+        let sig2 = sig2_opt.expect("expected single-TP Sleeve A signal");
+        assert!(!sig2.has_ladder());
+        assert_eq!(sig2.tp2_px, 0.0);
+        assert!((sig2.tp1_frac - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn shadow_ladder_tp1_then_tp2_and_tp1_then_sl_preserve_exact_cash_and_r() {
+        let t0 = 1_735_689_600_000i64;
+        let mut cfg = LimitOcoConfig::default();
+        cfg.apply_tier_preset("1.0x"); // 0.8%R => $80 on $10,000
+        cfg.entry_pen = 0.0;
+        cfg.tp_pen = 0.0;
+
+        // --- Scenario A: TP1 (1.2R) fills on bar 352, TP2 (1.8R) fills on bar 353 ---
+        let mut st = LimitOcoState::new_with_config(cfg.clone(), t0);
+        let btc_bars = make_bars(&[100_000.0; 365], 0.002, 50_000_000.0, t0);
+        let mut eth_bars = make_bars(&[100.0; 365], 0.002, 5_000_000.0, t0);
+        // Short @ 100, SL @ 105 (5%), TP1 @ 94 (1.2R), TP2 @ 91 (1.8R), 50/50
+        st.pending.insert(
+            "ETHUSDT".into(),
+            PendingOrder {
+                sleeve: "A".into(),
+                symbol: "ETHUSDT".into(),
+                side: -1,
+                limit_px: 100.0,
+                mark_px: 99.5,
+                dist_to_fill_pct: 0.5,
+                sl_px: 105.0,
+                tp_px: 94.0,
+                tp2_px: 91.0,
+                tp1_frac: 0.5,
+                sl_pct: 5.0,
+                tp_pct: 6.0,
+                expire_hours: 12,
+                max_hold_bars: 168,
+                age_hours: 0,
+                score: 2.0,
+                funding_bp: 0.0,
+                created_ts: btc_bars[350].open_time_ms,
+                reason: "ladder_test".into(),
+                exchange_order_id: None,
+                client_order_id: None,
+                order_qty: 0.0,
+            },
+        );
+        let mut ac = HashMap::new();
+        ac.insert("BTCUSDT".into(), "crypto".into());
+        ac.insert("ETHUSDT".into(), "crypto".into());
+
+        // Bar 351: fills GTX short @ 100 (open=99.5 < 100, high=100.5 >= 100, low=99.0)
+        let b351_ts = eth_bars[351].open_time_ms;
+        eth_bars[351] = Bar1h { open_time_ms: b351_ts, open: 99.5, high: 100.5, low: 99.0, close: 99.2, volume: 1000.0, quote_volume: 100_000.0 };
+        let mut bm = HashMap::new();
+        bm.insert("BTCUSDT".into(), btc_bars.clone());
+        bm.insert("ETHUSDT".into(), eth_bars.clone());
+        st.process_closed_bar(b351_ts, &bm, &HashMap::new(), &ac, None);
+        assert!(st.positions.contains_key("ETHUSDT"));
+        let orig_qty = st.positions["ETHUSDT"].orig_qty;
+        assert!((orig_qty - 16.0).abs() < 1e-6); // $80 / 5% = $1600 notional / 100 = 16 qty
+
+        // Bar 352: hits TP1 (94.0) but NOT TP2 (91.0) -> 50% realized, 50% still open!
+        let b352_ts = eth_bars[352].open_time_ms;
+        eth_bars[352] = Bar1h { open_time_ms: b352_ts, open: 99.2, high: 99.5, low: 93.8, close: 94.0, volume: 1000.0, quote_volume: 100_000.0 };
+        bm.insert("ETHUSDT".into(), eth_bars.clone());
+        st.process_closed_bar(b352_ts, &bm, &HashMap::new(), &ac, None);
+        assert!(st.positions.contains_key("ETHUSDT"));
+        assert!(st.trades.is_empty());
+        let p = &st.positions["ETHUSDT"];
+        assert!(p.tp1_filled);
+        assert!((p.qty - 8.0).abs() < 1e-6);
+        assert!((p.partial_realized_pnl - 48.0).abs() < 1e-6); // 8 * (100 - 94) = +48
+        assert_eq!(st.events.last().unwrap().kind, "TP1");
+
+        // Bar 353: hits TP2 (91.0) -> remaining 50% closes, consolidated trade = "TP", blended +1.5R (~$120 gross)
+        let b353_ts = eth_bars[353].open_time_ms;
+        eth_bars[353] = Bar1h { open_time_ms: b353_ts, open: 94.0, high: 94.5, low: 90.8, close: 91.0, volume: 1000.0, quote_volume: 100_000.0 };
+        bm.insert("ETHUSDT".into(), eth_bars.clone());
+        st.process_closed_bar(b353_ts, &bm, &HashMap::new(), &ac, None);
+        assert!(!st.positions.contains_key("ETHUSDT"));
+        assert_eq!(st.trades.len(), 1);
+        let tr = &st.trades[0];
+        assert_eq!(tr.reason, "TP");
+        assert!((tr.qty - 16.0).abs() < 1e-6);
+        assert!((tr.exit_px - 92.5).abs() < 1e-6); // VWAP of 8@94 + 8@91
+        assert!(tr.slippage_usd.abs() < 1e-6); // Zero fake slippage on ladder TP!
+        assert!((st.cash - (st.capital + st.realized_pnl)).abs() < 1e-6);
+        assert!((tr.r_mult - 1.49).abs() < 0.02); // +1.50R gross minus tiny Maker fees
+
+        // --- Scenario B: TP1 fills on bar 352, then price reverses to static original SL (105) on bar 353 ---
+        let mut st2 = LimitOcoState::new_with_config(cfg.clone(), t0);
+        st2.pending.insert(
+            "ETHUSDT".into(),
+            PendingOrder {
+                sleeve: "A".into(),
+                symbol: "ETHUSDT".into(),
+                side: -1,
+                limit_px: 100.0,
+                mark_px: 99.5,
+                dist_to_fill_pct: 0.5,
+                sl_px: 105.0,
+                tp_px: 94.0,
+                tp2_px: 91.0,
+                tp1_frac: 0.5,
+                sl_pct: 5.0,
+                tp_pct: 6.0,
+                expire_hours: 12,
+                max_hold_bars: 168,
+                age_hours: 0,
+                score: 2.0,
+                funding_bp: 0.0,
+                created_ts: btc_bars[350].open_time_ms,
+                reason: "ladder_sl_test".into(),
+                exchange_order_id: None,
+                client_order_id: None,
+                order_qty: 0.0,
+            },
+        );
+        bm.insert("ETHUSDT".into(), eth_bars.clone());
+        st2.process_closed_bar(b351_ts, &bm, &HashMap::new(), &ac, None);
+        st2.process_closed_bar(b352_ts, &bm, &HashMap::new(), &ac, None);
+        assert!(st2.positions["ETHUSDT"].tp1_filled);
+
+        // Bar 353 spikes up to 105.5 -> remaining 50% hits static SL @ 105.0 -> "TP1+SL", gross = +48 - 40 = +8!
+        eth_bars[353] = Bar1h { open_time_ms: b353_ts, open: 94.0, high: 105.5, low: 94.0, close: 105.0, volume: 1000.0, quote_volume: 100_000.0 };
+        bm.insert("ETHUSDT".into(), eth_bars.clone());
+        st2.process_closed_bar(b353_ts, &bm, &HashMap::new(), &ac, None);
+        assert!(!st2.positions.contains_key("ETHUSDT"));
+        assert_eq!(st2.trades.len(), 1);
+        let tr2 = &st2.trades[0];
+        assert_eq!(tr2.reason, "TP1+SL");
+        assert!((tr2.exit_px - 99.5).abs() < 1e-6); // VWAP of 8@94 + 8@105
+        assert!(tr2.slippage_usd.abs() < 1e-6);
+        assert!(tr2.net_pnl > 0.0); // +8 gross - ~1.31 fees = +$6.69 (+0.08R)
+        assert!((st2.cash - (st2.capital + st2.realized_pnl)).abs() < 1e-6);
+
+        // --- Scenario C: Same bar touches BOTH SL and TP1 -> conservative Hard SL wins 100% ---
+        let mut st3 = LimitOcoState::new_with_config(cfg, t0);
+        st3.pending.insert(
+            "ETHUSDT".into(),
+            PendingOrder {
+                sleeve: "A".into(),
+                symbol: "ETHUSDT".into(),
+                side: -1,
+                limit_px: 100.0,
+                mark_px: 99.5,
+                dist_to_fill_pct: 0.5,
+                sl_px: 105.0,
+                tp_px: 94.0,
+                tp2_px: 91.0,
+                tp1_frac: 0.5,
+                sl_pct: 5.0,
+                tp_pct: 6.0,
+                expire_hours: 12,
+                max_hold_bars: 168,
+                age_hours: 0,
+                score: 2.0,
+                funding_bp: 0.0,
+                created_ts: btc_bars[350].open_time_ms,
+                reason: "sl_first".into(),
+                exchange_order_id: None,
+                client_order_id: None,
+                order_qty: 0.0,
+            },
+        );
+        eth_bars[352] = Bar1h { open_time_ms: b352_ts, open: 99.2, high: 106.0, low: 90.0, close: 92.0, volume: 1000.0, quote_volume: 100_000.0 };
+        bm.insert("ETHUSDT".into(), eth_bars);
+        st3.process_closed_bar(b351_ts, &bm, &HashMap::new(), &ac, None);
+        st3.process_closed_bar(b352_ts, &bm, &HashMap::new(), &ac, None);
+        assert_eq!(st3.trades.len(), 1);
+        assert_eq!(st3.trades[0].reason, "SL");
+        assert!(st3.trades[0].r_mult < -0.95);
+    }
+
+    #[test]
+    fn live_ladder_split_qtys_exit_classification_and_v22_migration() {
+        use super::binance::SymbolFilter;
+        use super::live_exec::{classify_live_exit_reason, mark_live_tp1_filled, split_ladder_qtys};
+
+        // 1) Exact dust-free split on odd integer step_size
+        let flt = SymbolFilter {
+            tick_size: 0.01,
+            price_decimals: 2,
+            step_size: 1.0,
+            qty_decimals: 0,
+            min_qty: 1.0,
+            min_notional: 20.0,
+        };
+        let (q1, q1s, q2, q2s) = split_ladder_qtys(101.0, 0.5, 1.12, 1.18, &flt).expect("should split");
+        assert_eq!((q1, q1s.as_str(), q2, q2s.as_str()), (50.0, "50", 51.0, "51"));
+        assert!((q1 + q2 - 101.0).abs() < 1e-9);
+
+        // 2) Graceful single-TP fallback when split falls below min_notional ($20)
+        assert!(split_ladder_qtys(30.0, 0.5, 1.12, 1.18, &flt).is_none()); // 15 * 1.12 = $16.8 < $20
+        // 3) Graceful single-TP fallback when tick rounding collapses tp1 == tp2
+        assert!(split_ladder_qtys(100.0, 0.5, 1.121, 1.124, &flt).is_none());
+
+        // 4) Exit reason matrix (all 8 ladder + single-TP cases)
+        assert_eq!(classify_live_exit_reason(true, false, true, true, false), "TP");
+        assert_eq!(classify_live_exit_reason(true, true, false, true, false), "TP");
+        assert_eq!(classify_live_exit_reason(true, true, false, false, true), "TP1+SL");
+        assert_eq!(classify_live_exit_reason(true, false, true, false, true), "TP1+SL");
+        assert_eq!(classify_live_exit_reason(true, false, false, false, true), "SL");
+        assert_eq!(classify_live_exit_reason(true, true, false, false, false), "TP1+MANUAL");
+        assert_eq!(classify_live_exit_reason(true, false, false, false, false), "MANUAL");
+        assert_eq!(classify_live_exit_reason(false, false, true, false, false), "TP");
+
+        // 5) mark_live_tp1_filled is strictly idempotent
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), 1_735_689_600_000);
+        let mut pos = OpenPosition {
+            sleeve: "A".into(),
+            symbol: "ZROUSDT".into(),
+            asset_class: "crypto".into(),
+            side: -1,
+            entry_ts: 1_735_689_600_000,
+            last_fund_ts: 1_735_689_600_000,
+            entry_px: 1.0,
+            mark_px: 0.94,
+            qty: 1000.0,
+            orig_qty: 1000.0,
+            notional: 1000.0,
+            risk_usd: 50.0,
+            sl_px: 1.05,
+            tp_px: 0.94,
+            tp2_px: 0.91,
+            tp1_frac: 0.5,
+            tp1_qty: 500.0,
+            tp2_qty: 500.0,
+            sl_pct: 5.0,
+            tp_pct: 6.0,
+            max_hold_bars: 168,
+            max_hold_hours: 168,
+            hold_bars: 2,
+            hold_hours: 2,
+            fee_usd: 0.2,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "t".into(),
+            sl_order_id: Some(1),
+            tp_order_id: Some(2),
+            tp2_order_id: Some(3),
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
+            is_live: true,
+        };
+        mark_live_tp1_filled(&mut st, &mut pos, 0.94, 500.0, 1_735_693_200_000);
+        let fees_after_1 = st.total_fees;
+        assert!(pos.tp1_filled);
+        assert!(pos.tp_order_id.is_none());
+        assert!((pos.partial_realized_pnl - 30.0).abs() < 1e-6);
+        // Second call is a complete no-op
+        mark_live_tp1_filled(&mut st, &mut pos, 0.94, 500.0, 1_735_693_300_000);
+        assert!((st.total_fees - fees_after_1).abs() < 1e-9);
+        assert!((pos.partial_realized_pnl - 30.0).abs() < 1e-6);
+
+        // 6) Legacy V2.2 persisted state loads cleanly: config upgrades to V2.3 defaults,
+        //    while existing open positions without tp2_px stay safely single-TP!
+        let mut legacy_pos = pos.clone();
+        legacy_pos.tp2_px = 0.0;
+        legacy_pos.tp1_filled = false;
+        legacy_pos.tp2_order_id = None;
+        st.positions.insert("VVVUSDT".into(), legacy_pos);
+        let mut val = serde_json::to_value(&st).unwrap();
+        for k in ["sleeve_a_max_same_side_short", "a_tp1_rr", "a_tp2_rr", "a_tp1_frac"] {
+            val["config"].as_object_mut().unwrap().remove(k);
+        }
+        for k in ["orig_qty", "tp2_px", "tp1_frac", "tp1_qty", "tp2_qty", "tp2_order_id", "tp1_filled", "tp1_filled_qty", "tp1_fill_px", "partial_realized_pnl", "partial_exit_fee"] {
+            val["positions"]["VVVUSDT"].as_object_mut().unwrap().remove(k);
+        }
+        let tmp = std::env::temp_dir().join(format!("stars_v22_to_v23_{}.json", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_vec(&val).unwrap()).unwrap();
+        let loaded = LimitOcoState::load(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded.config.sleeve_a_max_same_side, 2);
+        assert_eq!(loaded.config.sleeve_a_max_same_side_short, 3);
+        assert!((loaded.config.a_tp1_rr - 1.2).abs() < 1e-9);
+        assert!((loaded.config.a_tp2_rr - 1.8).abs() < 1e-9);
+        assert!(loaded.config.a_has_ladder());
+        assert!(!loaded.positions["VVVUSDT"].has_ladder());
+        assert!((loaded.positions["VVVUSDT"].effective_orig_qty() - 1000.0).abs() < 1e-6);
     }
 }

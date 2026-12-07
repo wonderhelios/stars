@@ -15,6 +15,78 @@ use std::collections::HashMap;
 // ---------------------------------------------------------------------------
 
 impl LimitOcoState {
+    pub(super) fn combine_exit_with_partial(
+        pos: &OpenPosition,
+        rem_exit_px: f64,
+        rem_exit_fee: f64,
+        rem_pnl_price: f64,
+    ) -> (f64, f64, f64) {
+        if pos.tp1_filled && pos.tp1_filled_qty > 0.0 {
+            let tot_qty = (pos.tp1_filled_qty + pos.qty).max(1e-12);
+            let vwap = (pos.tp1_filled_qty * pos.tp1_fill_px + pos.qty * rem_exit_px) / tot_qty;
+            (
+                vwap,
+                pos.partial_exit_fee + rem_exit_fee,
+                pos.partial_realized_pnl + rem_pnl_price,
+            )
+        } else {
+            (rem_exit_px, rem_exit_fee, rem_pnl_price)
+        }
+    }
+
+    pub(super) fn apply_shadow_tp1_fill(&mut self, ts_ms: i64, pos: &mut OpenPosition) {
+        if !pos.has_ladder() || pos.tp1_filled {
+            return;
+        }
+        let orig = pos.effective_orig_qty();
+        let q1 = if pos.tp1_qty > 0.0 && pos.tp1_qty < pos.qty {
+            pos.tp1_qty
+        } else {
+            let frac = if pos.tp1_frac > 0.05 && pos.tp1_frac < 0.95 {
+                pos.tp1_frac
+            } else {
+                0.5
+            };
+            orig * frac
+        };
+        let q2 = (pos.qty - q1).max(0.0);
+        if q1 <= 0.0 || q2 <= 0.0 {
+            return;
+        }
+        let pnl1 = q1 * if pos.side == 1 { pos.tp_px - pos.entry_px } else { pos.entry_px - pos.tp_px };
+        let fee1 = q1 * pos.tp_px * self.config.maker_fee;
+        self.cash += pnl1 - fee1;
+        self.total_fees += fee1;
+        pos.partial_realized_pnl += pnl1;
+        pos.partial_exit_fee += fee1;
+        pos.tp1_filled = true;
+        pos.tp1_fill_px = pos.tp_px;
+        pos.tp1_filled_qty = q1;
+        pos.qty = q2;
+        pos.notional = q2 * pos.tp_px;
+
+        let side_cn = if pos.side == 1 { "做多" } else { "做空" };
+        let net1 = pnl1 - fee1;
+        let r1 = net1 / pos.risk_usd.max(1e-9);
+        self.log_event(
+            ts_ms,
+            "TP1",
+            &pos.symbol,
+            &pos.sleeve,
+            format!(
+                "[{}] {} {} TP1 阶梯止盈 {:.0}% @ {:.6} · 落袋 {:+.2} USDT ({:+.2}R)，余仓冲刺 TP2 {:.6}",
+                pos.sleeve,
+                pos.symbol,
+                side_cn,
+                (q1 / orig.max(1e-12)) * 100.0,
+                pos.tp_px,
+                net1,
+                r1,
+                pos.tp2_px
+            ),
+        );
+    }
+
     pub(super) fn record_closed_trade(
         &mut self,
         ts_ms: i64,
@@ -24,25 +96,27 @@ impl LimitOcoState {
         pnl_price: f64,
         reason: &str,
     ) {
-        self.cash += pnl_price - exit_fee;
-        self.total_fees += exit_fee;
+        // `pnl_price` and `exit_fee` are ALWAYS combined totals across the whole trade (TP1 + final close).
+        // Apply only the remaining delta to `cash` and `total_fees` so TP1 partial realizations are never double-counted.
+        let rem_pnl_delta = pnl_price - pos.partial_realized_pnl;
+        let rem_fee_delta = (exit_fee - pos.partial_exit_fee).max(0.0);
+        self.cash += rem_pnl_delta - rem_fee_delta;
+        self.total_fees += rem_fee_delta;
+
         let total_fee = pos.fee_usd + exit_fee;
         let net_pnl = pnl_price - total_fee + pos.funding_usd;
         let risk_usd = pos.risk_usd.max(1e-9);
         let r_mult = net_pnl / risk_usd;
         self.realized_pnl += net_pnl;
 
-        let expected_exit_px = match reason {
-            "SL" | "FILL_BAR_SL" if pos.sl_px > 0.0 => pos.sl_px,
-            "TP" if pos.tp_px > 0.0 => pos.tp_px,
-            _ => exit_px,
-        };
+        let orig_qty = pos.effective_orig_qty();
+        let expected_exit_px = pos.expected_exit_px_for(reason, exit_px);
         let slip_per_unit = if pos.side == 1 {
             exit_px - expected_exit_px
         } else {
             expected_exit_px - exit_px
         };
-        let slippage_usd = pos.qty * slip_per_unit;
+        let slippage_usd = orig_qty * slip_per_unit;
         let slippage_bps = if expected_exit_px > 0.0 {
             slip_per_unit / expected_exit_px * 10_000.0
         } else {
@@ -61,10 +135,11 @@ impl LimitOcoState {
             exit_px,
             sl_px: pos.sl_px,
             tp_px: pos.tp_px,
+            tp2_px: pos.tp2_px,
             sl_pct: pos.sl_pct,
             tp_pct: pos.tp_pct,
-            qty: pos.qty,
-            notional: pos.qty * pos.entry_px,
+            qty: orig_qty,
+            notional: orig_qty * pos.entry_px,
             risk_usd,
             net_pnl,
             r_mult,
@@ -137,14 +212,15 @@ impl LimitOcoState {
             pos.unreal_pnl = u_pnl;
             pos.unreal_r = u_pnl / pos.risk_usd.max(1e-9);
             pos.hold_hours = ((ts_ms - pos.entry_ts) / HOUR_MS).max(0);
+            let tp_target = pos.effective_tp_target();
             pos.progress_pct = if pos.side == 1 {
                 if px >= pos.entry_px {
-                    ((px - pos.entry_px) / (pos.tp_px - pos.entry_px).max(1e-12) * 100.0).min(100.0)
+                    ((px - pos.entry_px) / (tp_target - pos.entry_px).max(1e-12) * 100.0).min(100.0)
                 } else {
                     (-((pos.entry_px - px) / (pos.entry_px - pos.sl_px).max(1e-12) * 100.0)).max(-100.0)
                 }
             } else if px <= pos.entry_px {
-                ((pos.entry_px - px) / (pos.entry_px - pos.tp_px).max(1e-12) * 100.0).min(100.0)
+                ((pos.entry_px - px) / (pos.entry_px - tp_target).max(1e-12) * 100.0).min(100.0)
             } else {
                 (-((px - pos.entry_px) / (pos.sl_px - pos.entry_px).max(1e-12) * 100.0)).max(-100.0)
             };
@@ -396,7 +472,7 @@ impl LimitOcoState {
                 }
             }
 
-            // 1a. Hard SL first
+            // 1a. Hard SL first (static original SL; never move SL to BE)
             if (pos.side == 1 && b.low <= pos.sl_px) || (pos.side == -1 && b.high >= pos.sl_px) {
                 let fill_px = if (pos.side == 1 && b.open < pos.sl_px) || (pos.side == -1 && b.open > pos.sl_px) {
                     b.open
@@ -405,12 +481,31 @@ impl LimitOcoState {
                 };
                 let pnl_p = pos.qty * if pos.side == 1 { fill_px - pos.entry_px } else { pos.entry_px - fill_px };
                 let fee = pos.qty * fill_px * self.config.sl_cost;
-                self.record_closed_trade(bar_close_ms, &pos, fill_px, fee, pnl_p, "SL");
+                let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, fill_px, fee, pnl_p);
+                let reason = if pos.tp1_filled { "TP1+SL" } else { "SL" };
+                self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, reason);
                 continue;
             }
 
-            // 1b. Maker TP
-            if (pos.side == 1 && b.high >= pos.tp_px * (1.0 + self.config.tp_pen))
+            // 1b. Maker TP (2-tranche ladder for Sleeve A, single TP for Sleeve B)
+            if pos.has_ladder() {
+                if !pos.tp1_filled
+                    && ((pos.side == 1 && b.high >= pos.tp_px * (1.0 + self.config.tp_pen))
+                        || (pos.side == -1 && b.low <= pos.tp_px * (1.0 - self.config.tp_pen)))
+                {
+                    self.apply_shadow_tp1_fill(bar_close_ms, &mut pos);
+                }
+                if pos.tp1_filled
+                    && ((pos.side == 1 && b.high >= pos.tp2_px * (1.0 + self.config.tp_pen))
+                        || (pos.side == -1 && b.low <= pos.tp2_px * (1.0 - self.config.tp_pen)))
+                {
+                    let pnl_p = pos.qty * if pos.side == 1 { pos.tp2_px - pos.entry_px } else { pos.entry_px - pos.tp2_px };
+                    let fee = pos.qty * pos.tp2_px * self.config.maker_fee;
+                    let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, pos.tp2_px, fee, pnl_p);
+                    self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, "TP");
+                    continue;
+                }
+            } else if (pos.side == 1 && b.high >= pos.tp_px * (1.0 + self.config.tp_pen))
                 || (pos.side == -1 && b.low <= pos.tp_px * (1.0 - self.config.tp_pen))
             {
                 let pnl_p = pos.qty * if pos.side == 1 { pos.tp_px - pos.entry_px } else { pos.entry_px - pos.tp_px };
@@ -423,7 +518,9 @@ impl LimitOcoState {
             if pos.hold_bars >= pos.max_hold_bars {
                 let pnl_p = pos.qty * if pos.side == 1 { b.close - pos.entry_px } else { pos.entry_px - b.close };
                 let fee = pos.qty * b.close * self.config.time_exit_cost;
-                self.record_closed_trade(bar_close_ms, &pos, b.close, fee, pnl_p, "TIME");
+                let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, b.close, fee, pnl_p);
+                let reason = if pos.tp1_filled { "TP1+TIME" } else { "TIME" };
+                self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, reason);
                 continue;
             }
 
@@ -468,11 +565,12 @@ impl LimitOcoState {
                     .values()
                     .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
                     .count();
-                let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
-                    (self.config.sleeve_a_max_pos, self.config.sleeve_a_max_same_side)
+                let slv_max = if pend.sleeve == "A" {
+                    self.config.sleeve_a_max_pos
                 } else {
-                    (self.config.sleeve_b_max_pos, self.config.sleeve_b_max_same_side)
+                    self.config.sleeve_b_max_pos
                 };
+                let slv_ss_max = self.config.max_same_side_for(&pend.sleeve, pend.side);
                 if self.daily_breaker_active
                     || self.positions.len() >= self.config.max_total_positions
                     || slv_pos_n >= slv_max
@@ -499,6 +597,13 @@ impl LimitOcoState {
                 self.total_fees += efee;
                 self.funnel.filled += 1;
 
+                let has_lad = pend.has_ladder();
+                let (tp1_qty, tp2_qty, tp2_px, tp1_frac) = if has_lad {
+                    let q1 = qty * pend.tp1_frac;
+                    (q1, (qty - q1).max(0.0), pend.tp2_px, pend.tp1_frac)
+                } else {
+                    (qty, 0.0, 0.0, 1.0)
+                };
                 let tp_pct = (pend.tp_px - lim).abs() / lim * 100.0;
                 let pos_obj = OpenPosition {
                     sleeve: pend.sleeve.clone(),
@@ -510,10 +615,15 @@ impl LimitOcoState {
                     entry_px: lim,
                     mark_px: b.close,
                     qty,
+                    orig_qty: qty,
                     notional,
                     risk_usd: notional * sl_dist,
                     sl_px: pend.sl_px,
                     tp_px: pend.tp_px,
+                    tp2_px,
+                    tp1_frac,
+                    tp1_qty,
+                    tp2_qty,
                     sl_pct: sl_dist * 100.0,
                     tp_pct,
                     max_hold_bars: pend.max_hold_bars,
@@ -528,6 +638,12 @@ impl LimitOcoState {
                     reason: pend.reason.clone(),
                     sl_order_id: None,
                     tp_order_id: None,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
                     is_live: false,
                 };
 
@@ -540,14 +656,19 @@ impl LimitOcoState {
 
                 gross_notional += notional;
                 let side_cn = if pend.side == 1 { "做多" } else { "做空" };
+                let tp_note = if has_lad {
+                    format!("TP1 {:.6} / TP2 {:.6}", pend.tp_px, tp2_px)
+                } else {
+                    format!("TP {:.6} (+{:.1}%)", pend.tp_px, tp_pct)
+                };
                 self.log_event(
                     bar_close_ms,
                     "FILL",
                     &sym,
                     &pend.sleeve,
                     format!(
-                        "[{}] {} {} Maker成交 @ {:.6} · 名义 ${:.0} · SL {:.6} (-{:.1}%) / TP {:.6} (+{:.1}%)",
-                        pend.sleeve, sym, side_cn, lim, notional, pend.sl_px, sl_dist * 100.0, pend.tp_px, tp_pct
+                        "[{}] {} {} Maker成交 @ {:.6} · 名义 ${:.0} · SL {:.6} (-{:.1}%) / {}",
+                        pend.sleeve, sym, side_cn, lim, notional, pend.sl_px, sl_dist * 100.0, tp_note
                     ),
                 );
                 self.positions.insert(sym, pos_obj);
@@ -749,13 +870,19 @@ impl LimitOcoState {
             (sig.limit_px - mark_px) / mark_px.max(1e-12) * 100.0
         };
         let side_cn = if sig.side == 1 { "挂买单" } else { "挂卖单" };
+        let tp_desc = if sig.has_ladder() {
+            let tp2_pct = (sig.tp2_px - sig.limit_px).abs() / sig.limit_px.max(1e-12) * 100.0;
+            format!("TP1 +{:.1}% / TP2 +{:.1}%", sig.tp_pct * 100.0, tp2_pct)
+        } else {
+            format!("TP +{:.1}%", sig.tp_pct * 100.0)
+        };
         self.log_event(
             ts_ms,
             "SIGNAL",
             &sig.symbol,
             &sig.sleeve,
             format!(
-                "[{}] {} {} GTX @ {:.6}（现价 {:.6}，距成交 +{:.2}%）· SL -{:.1}% / TP +{:.1}% ({})",
+                "[{}] {} {} GTX @ {:.6}（现价 {:.6}，距成交 +{:.2}%）· SL -{:.1}% / {} ({})",
                 sig.sleeve,
                 sig.symbol,
                 side_cn,
@@ -763,7 +890,7 @@ impl LimitOcoState {
                 mark_px,
                 dist_pct,
                 sig.sl_pct * 100.0,
-                sig.tp_pct * 100.0,
+                tp_desc,
                 sig.reason
             ),
         );
@@ -778,6 +905,8 @@ impl LimitOcoState {
                 dist_to_fill_pct: dist_pct,
                 sl_px: sig.sl_px,
                 tp_px: sig.tp_px,
+                tp2_px: sig.tp2_px,
+                tp1_frac: sig.tp1_frac,
                 sl_pct: sig.sl_pct * 100.0,
                 tp_pct: sig.tp_pct * 100.0,
                 expire_hours: sig.expire_bars,
@@ -977,10 +1106,29 @@ impl LimitOcoState {
                 };
                 let pnl_p = pos.qty * if pos.side == 1 { fill_px - pos.entry_px } else { pos.entry_px - fill_px };
                 let fee = pos.qty * fill_px * self.config.sl_cost;
-                self.record_closed_trade(ts_ms, &pos, fill_px, fee, pnl_p, "SL");
+                let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, fill_px, fee, pnl_p);
+                let reason = if pos.tp1_filled { "TP1+SL" } else { "SL" };
+                self.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, reason);
                 continue;
             }
-            if (pos.side == 1 && px >= pos.tp_px * (1.0 + self.config.tp_pen))
+            if pos.has_ladder() {
+                if !pos.tp1_filled
+                    && ((pos.side == 1 && px >= pos.tp_px * (1.0 + self.config.tp_pen))
+                        || (pos.side == -1 && px <= pos.tp_px * (1.0 - self.config.tp_pen)))
+                {
+                    self.apply_shadow_tp1_fill(ts_ms, &mut pos);
+                }
+                if pos.tp1_filled
+                    && ((pos.side == 1 && px >= pos.tp2_px * (1.0 + self.config.tp_pen))
+                        || (pos.side == -1 && px <= pos.tp2_px * (1.0 - self.config.tp_pen)))
+                {
+                    let pnl_p = pos.qty * if pos.side == 1 { pos.tp2_px - pos.entry_px } else { pos.entry_px - pos.tp2_px };
+                    let fee = pos.qty * pos.tp2_px * self.config.maker_fee;
+                    let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, pos.tp2_px, fee, pnl_p);
+                    self.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, "TP");
+                    continue;
+                }
+            } else if (pos.side == 1 && px >= pos.tp_px * (1.0 + self.config.tp_pen))
                 || (pos.side == -1 && px <= pos.tp_px * (1.0 - self.config.tp_pen))
             {
                 let pnl_p = pos.qty * if pos.side == 1 { pos.tp_px - pos.entry_px } else { pos.entry_px - pos.tp_px };
@@ -1020,11 +1168,12 @@ impl LimitOcoState {
                     .values()
                     .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
                     .count();
-                let (slv_max, slv_ss_max) = if pend.sleeve == "A" {
-                    (self.config.sleeve_a_max_pos, self.config.sleeve_a_max_same_side)
+                let slv_max = if pend.sleeve == "A" {
+                    self.config.sleeve_a_max_pos
                 } else {
-                    (self.config.sleeve_b_max_pos, self.config.sleeve_b_max_same_side)
+                    self.config.sleeve_b_max_pos
                 };
+                let slv_ss_max = self.config.max_same_side_for(&pend.sleeve, pend.side);
                 if self.daily_breaker_active
                     || self.positions.len() >= self.config.max_total_positions
                     || slv_pos_n >= slv_max
@@ -1051,6 +1200,13 @@ impl LimitOcoState {
                 self.total_fees += efee;
                 self.funnel.filled += 1;
 
+                let has_lad = pend.has_ladder();
+                let (tp1_qty, tp2_qty, tp2_px, tp1_frac) = if has_lad {
+                    let q1 = qty * pend.tp1_frac;
+                    (q1, (qty - q1).max(0.0), pend.tp2_px, pend.tp1_frac)
+                } else {
+                    (qty, 0.0, 0.0, 1.0)
+                };
                 let tp_pct = (pend.tp_px - lim).abs() / lim * 100.0;
                 let pos_obj = OpenPosition {
                     sleeve: pend.sleeve.clone(),
@@ -1062,10 +1218,15 @@ impl LimitOcoState {
                     entry_px: lim,
                     mark_px: px,
                     qty,
+                    orig_qty: qty,
                     notional,
                     risk_usd: notional * sl_dist,
                     sl_px: pend.sl_px,
                     tp_px: pend.tp_px,
+                    tp2_px,
+                    tp1_frac,
+                    tp1_qty,
+                    tp2_qty,
                     sl_pct: sl_dist * 100.0,
                     tp_pct,
                     max_hold_bars: pend.max_hold_bars,
@@ -1080,6 +1241,12 @@ impl LimitOcoState {
                     reason: pend.reason.clone(),
                     sl_order_id: None,
                     tp_order_id: None,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
                     is_live: false,
                 };
 
@@ -1092,14 +1259,19 @@ impl LimitOcoState {
 
                 gross_notional += notional;
                 let side_cn = if pend.side == 1 { "做多" } else { "做空" };
+                let tp_note = if has_lad {
+                    format!("TP1 {:.6} / TP2 {:.6}", pend.tp_px, tp2_px)
+                } else {
+                    format!("TP {:.6}", pend.tp_px)
+                };
                 self.log_event(
                     ts_ms,
                     "FILL",
                     &sym,
                     &pend.sleeve,
                     format!(
-                        "[{}] {} {} 盘中 Maker 成交 @ {:.6}（市价 {:.6}）· 名义 ${:.0} · SL {:.6} / TP {:.6}",
-                        pend.sleeve, sym, side_cn, lim, px, notional, pend.sl_px, pend.tp_px
+                        "[{}] {} {} 盘中 Maker 成交 @ {:.6}（市价 {:.6}）· 名义 ${:.0} · SL {:.6} / {}",
+                        pend.sleeve, sym, side_cn, lim, px, notional, pend.sl_px, tp_note
                     ),
                 );
                 self.positions.insert(sym, pos_obj);

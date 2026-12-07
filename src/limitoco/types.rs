@@ -89,6 +89,10 @@ fn d_true() -> bool { true }
 fn d_max_total_pos() -> usize { 5 }
 fn d_a_max_pos() -> usize { 3 }
 fn d_a_max_ss() -> usize { 2 }
+fn d_a_max_ss_short() -> usize { 3 }
+fn d_a_tp1_rr() -> f64 { 1.2 }
+fn d_a_tp2_rr() -> f64 { 1.8 }
+fn d_a_tp1_frac() -> f64 { 0.50 }
 fn d_b_max_pos() -> usize { 2 }
 fn d_b_max_ss() -> usize { 2 }
 fn d_min_sl() -> f64 { 0.005 }
@@ -131,8 +135,21 @@ pub struct LimitOcoConfig {
     pub max_total_positions: usize,
     #[serde(default = "d_a_max_pos")]
     pub sleeve_a_max_pos: usize,
+    /// Sleeve A 做多同向上限（默认 2，兼容旧 JSON 字段名）。
     #[serde(default = "d_a_max_ss")]
     pub sleeve_a_max_same_side: usize,
+    /// Sleeve A 做空同向上限（V2.3 在 G6 防地板追空兜底下默认 3，激活原第 3 个死槽）。
+    #[serde(default = "d_a_max_ss_short")]
+    pub sleeve_a_max_same_side_short: usize,
+    /// Sleeve A 纯 Maker 两段阶梯止盈：第一段止盈 R 倍数（默认 1.2R）。
+    #[serde(default = "d_a_tp1_rr")]
+    pub a_tp1_rr: f64,
+    /// Sleeve A 纯 Maker 两段阶梯止盈：第二段止盈 R 倍数（默认 1.8R；若 <= a_tp1_rr 则退化为单段止盈）。
+    #[serde(default = "d_a_tp2_rr")]
+    pub a_tp2_rr: f64,
+    /// Sleeve A 第一段止盈仓位比例（默认 0.50 即 50% @ TP1 + 50% @ TP2）。
+    #[serde(default = "d_a_tp1_frac")]
+    pub a_tp1_frac: f64,
     #[serde(default = "d_b_max_pos")]
     pub sleeve_b_max_pos: usize,
     #[serde(default = "d_b_max_ss")]
@@ -194,6 +211,10 @@ impl Default for LimitOcoConfig {
             max_total_positions: d_max_total_pos(),
             sleeve_a_max_pos: d_a_max_pos(),
             sleeve_a_max_same_side: d_a_max_ss(),
+            sleeve_a_max_same_side_short: d_a_max_ss_short(),
+            a_tp1_rr: d_a_tp1_rr(),
+            a_tp2_rr: d_a_tp2_rr(),
+            a_tp1_frac: d_a_tp1_frac(),
             sleeve_b_max_pos: d_b_max_pos(),
             sleeve_b_max_same_side: d_b_max_ss(),
             min_sl_pct: d_min_sl(),
@@ -226,6 +247,22 @@ impl LimitOcoConfig {
         } else {
             self.max_sl_pct
         }
+    }
+
+    pub fn max_same_side_for(&self, sleeve: &str, side: i8) -> usize {
+        if sleeve == "A" {
+            if side == -1 {
+                self.sleeve_a_max_same_side_short
+            } else {
+                self.sleeve_a_max_same_side
+            }
+        } else {
+            self.sleeve_b_max_same_side
+        }
+    }
+
+    pub fn a_has_ladder(&self) -> bool {
+        self.a_tp2_rr > self.a_tp1_rr + 1e-6 && self.a_tp1_frac > 0.05 && self.a_tp1_frac < 0.95
     }
 
     pub fn apply_tier_preset(&mut self, tier: &str) {
@@ -265,6 +302,19 @@ impl LimitOcoConfig {
         self.max_total_positions = self.max_total_positions.clamp(1, 12);
         self.sleeve_a_max_pos = self.sleeve_a_max_pos.clamp(1, 8);
         self.sleeve_a_max_same_side = self.sleeve_a_max_same_side.clamp(1, 6);
+        self.sleeve_a_max_same_side_short = self.sleeve_a_max_same_side_short.clamp(1, 6);
+        if !self.a_tp1_rr.is_finite() || self.a_tp1_rr <= 0.0 {
+            self.a_tp1_rr = d_a_tp1_rr();
+        }
+        self.a_tp1_rr = self.a_tp1_rr.clamp(0.4, 5.0);
+        if !self.a_tp2_rr.is_finite() || self.a_tp2_rr < 0.0 {
+            self.a_tp2_rr = d_a_tp2_rr();
+        }
+        self.a_tp2_rr = self.a_tp2_rr.clamp(0.0, 8.0);
+        if !self.a_tp1_frac.is_finite() || self.a_tp1_frac <= 0.0 {
+            self.a_tp1_frac = d_a_tp1_frac();
+        }
+        self.a_tp1_frac = self.a_tp1_frac.clamp(0.10, 1.0);
         self.sleeve_b_max_pos = self.sleeve_b_max_pos.clamp(1, 8);
         self.sleeve_b_max_same_side = self.sleeve_b_max_same_side.clamp(1, 6);
         self.min_sl_pct = self.min_sl_pct.clamp(0.002, 0.05);
@@ -384,10 +434,20 @@ pub struct OpenPosition {
     pub entry_px: f64,
     pub mark_px: f64,
     pub qty: f64,
+    #[serde(default)]
+    pub orig_qty: f64,
     pub notional: f64,
     pub risk_usd: f64,
     pub sl_px: f64,
     pub tp_px: f64,
+    #[serde(default)]
+    pub tp2_px: f64,
+    #[serde(default)]
+    pub tp1_frac: f64,
+    #[serde(default)]
+    pub tp1_qty: f64,
+    #[serde(default)]
+    pub tp2_qty: f64,
     pub sl_pct: f64,
     pub tp_pct: f64,
     pub max_hold_bars: usize,
@@ -405,7 +465,68 @@ pub struct OpenPosition {
     #[serde(default)]
     pub tp_order_id: Option<i64>,
     #[serde(default)]
+    pub tp2_order_id: Option<i64>,
+    #[serde(default)]
+    pub tp1_filled: bool,
+    #[serde(default)]
+    pub tp1_fill_px: f64,
+    #[serde(default)]
+    pub tp1_filled_qty: f64,
+    #[serde(default)]
+    pub partial_realized_pnl: f64,
+    #[serde(default)]
+    pub partial_exit_fee: f64,
+    #[serde(default)]
     pub is_live: bool,
+}
+
+impl OpenPosition {
+    pub fn has_ladder(&self) -> bool {
+        self.tp2_px > 0.0 && (self.tp2_px - self.tp_px).abs() > 1e-12
+    }
+
+    pub fn effective_orig_qty(&self) -> f64 {
+        if self.orig_qty > 0.0 {
+            self.orig_qty
+        } else if self.tp1_filled {
+            self.qty + self.tp1_filled_qty
+        } else {
+            self.qty
+        }
+    }
+
+    pub fn effective_tp_target(&self) -> f64 {
+        if self.has_ladder() {
+            self.tp2_px
+        } else {
+            self.tp_px
+        }
+    }
+
+    pub fn expected_exit_px_for(&self, reason: &str, actual_exit_px: f64) -> f64 {
+        let orig = self.effective_orig_qty().max(1e-12);
+        let q1 = if self.tp1_filled_qty > 0.0 {
+            self.tp1_filled_qty
+        } else if self.tp1_qty > 0.0 {
+            self.tp1_qty
+        } else if self.has_ladder() {
+            orig * if self.tp1_frac > 0.0 { self.tp1_frac } else { 0.5 }
+        } else {
+            0.0
+        };
+        let q2 = (orig - q1).max(0.0);
+        match reason {
+            "SL" | "FILL_BAR_SL" if self.sl_px > 0.0 => self.sl_px,
+            "TP1+SL" if self.has_ladder() && self.sl_px > 0.0 && self.tp_px > 0.0 => {
+                (q1 * self.tp_px + q2 * self.sl_px) / orig
+            }
+            "TP" if self.has_ladder() && self.tp_px > 0.0 && self.tp2_px > 0.0 => {
+                (q1 * self.tp_px + q2 * self.tp2_px) / orig
+            }
+            "TP" if self.tp_px > 0.0 => self.tp_px,
+            _ => actual_exit_px,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -418,6 +539,10 @@ pub struct PendingOrder {
     pub dist_to_fill_pct: f64,
     pub sl_px: f64,
     pub tp_px: f64,
+    #[serde(default)]
+    pub tp2_px: f64,
+    #[serde(default)]
+    pub tp1_frac: f64,
     pub sl_pct: f64,
     pub tp_pct: f64,
     pub expire_hours: usize,
@@ -435,6 +560,15 @@ pub struct PendingOrder {
     pub order_qty: f64,
 }
 
+impl PendingOrder {
+    pub fn has_ladder(&self) -> bool {
+        self.tp2_px > 0.0
+            && (self.tp2_px - self.tp_px).abs() > 1e-12
+            && self.tp1_frac > 0.05
+            && self.tp1_frac < 0.95
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClosedTrade {
     pub sleeve: String,
@@ -447,6 +581,8 @@ pub struct ClosedTrade {
     pub exit_px: f64,
     pub sl_px: f64,
     pub tp_px: f64,
+    #[serde(default)]
+    pub tp2_px: f64,
     pub sl_pct: f64,
     pub tp_pct: f64,
     pub qty: f64,
@@ -504,6 +640,10 @@ pub struct SignalOrder {
     pub limit_px: f64,
     pub sl_px: f64,
     pub tp_px: f64,
+    #[serde(default)]
+    pub tp2_px: f64,
+    #[serde(default)]
+    pub tp1_frac: f64,
     pub expire_bars: usize,
     pub max_hold_bars: usize,
     pub score: f64,
@@ -513,6 +653,15 @@ pub struct SignalOrder {
     pub atr24: f64,
     pub funding_rate: f64,
     pub reason: String,
+}
+
+impl SignalOrder {
+    pub fn has_ladder(&self) -> bool {
+        self.tp2_px > 0.0
+            && (self.tp2_px - self.tp_px).abs() > 1e-12
+            && self.tp1_frac > 0.05
+            && self.tp1_frac < 0.95
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -661,7 +810,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V2.2 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                "初始化 Limit-OCO V2.3 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,
