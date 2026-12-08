@@ -235,18 +235,30 @@ pub(crate) fn build_btc_regime(
     let ema336 = ind.ema336[idx];
     let bull_ok = price > ema168 && price > ema336;
     let short_ok = price < ema168;
+    let ret6h = if idx >= 6 && bars[idx - 6].close > 1e-12 {
+        price / bars[idx - 6].close - 1.0
+    } else {
+        0.0
+    };
     let ret24h = if idx >= 24 && bars[idx - 24].close > 1e-12 {
         price / bars[idx - 24].close - 1.0
     } else {
         0.0
     };
     let crash_guard_active = cfg.btc_crash_guard_pct > 0.0 && ret24h <= -cfg.btc_crash_guard_pct;
-    let label = if bull_ok {
+    let b_surge_guard_active = cfg.b_btc_surge_guard_pct > 0.0 && ret6h >= cfg.b_btc_surge_guard_pct;
+    let label = if bull_ok && b_surge_guard_active {
+        format!("多头急拉 (A多允许 · B避险 6h{:+.1}%)", ret6h * 100.0)
+    } else if bull_ok {
         "多头趋势 (A多允许)".into()
     } else if short_ok && crash_guard_active {
         format!("暴跌防追空 (BTC24h {:+.1}% · A空暂停)", ret24h * 100.0)
+    } else if short_ok && b_surge_guard_active {
+        format!("空头反弹 (A空活跃 · B避险 6h{:+.1}%)", ret6h * 100.0)
     } else if short_ok {
         "空头趋势 (A空+B空活跃)".into()
+    } else if b_surge_guard_active {
+        format!("震荡急拉 (B避险 6h{:+.1}%)", ret6h * 100.0)
     } else {
         "震荡过渡 (仅B空/观望)".into()
     };
@@ -257,8 +269,10 @@ pub(crate) fn build_btc_regime(
         ema336,
         bull_ok,
         short_ok,
+        ret6h,
         ret24h,
         crash_guard_active,
+        b_surge_guard_active,
         funding_rate: ind.last_funding[idx],
         label,
     }
@@ -328,7 +342,7 @@ pub fn detect_sleeve_a(
         return (None, "a_crash_blocked");
     }
     let fr = ind.last_funding[idx];
-    if side == 1 && fr > 0.00005 {
+    if side == 1 && fr > 0.0 {
         return (None, "a_fund_blocked");
     }
     if side == -1 && fr < 0.0 {
@@ -388,6 +402,7 @@ pub fn detect_sleeve_b(
     bars: &[Bar1h],
     ind: &SeriesIndicators,
     idx: usize,
+    btc: &BtcRegime,
     cfg: &LimitOcoConfig,
 ) -> (Option<SignalOrder>, &'static str) {
     const DROP_HOURS: usize = 72;
@@ -412,6 +427,9 @@ pub fn detect_sleeve_b(
     let ret72 = cl / base_cl - 1.0;
     if ret72 < RIP_PCT || cl >= ind.ema336[idx] {
         return (None, "no_rip");
+    }
+    if btc.b_surge_guard_active {
+        return (None, "b_surge_blocked");
     }
     let rsi2 = ind.rsi2_d[idx];
     if rsi2 < RSI2_MIN {
@@ -529,8 +547,8 @@ pub(crate) fn build_candidate_radar(
                         ("blocked", "冷却中")
                     } else if !btc.bull_ok {
                         ("blocked", "BTC非多头")
-                    } else if fr > 0.00005 {
-                        ("blocked", "费率>0.5bp")
+                    } else if fr > 0.0 {
+                        ("blocked", "正费率拦")
                     } else if !sl_ok {
                         ("blocked", "SL超限")
                     } else if gap_pct > 0.0 {
@@ -620,6 +638,8 @@ pub(crate) fn build_candidate_radar(
                     let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.b_max_sl_pct;
                     let (status, blocker) = if b_cd {
                         ("blocked", "冷却中".to_string())
+                    } else if btc.b_surge_guard_active {
+                        ("blocked", "BTC急拉避险".to_string())
                     } else if fr < 0.0 {
                         ("blocked", "负费率拦".to_string())
                     } else if !sl_ok {

@@ -441,7 +441,7 @@ export function createSqueezeView() {
                   .join("")}
               </div>
               <div class="muted" style="font-size:12px;line-height:1.45">
-                独立卫星账本 · 零单向持仓串仓阻塞 · 与主策略 V2.3 相关性仅 0.08
+                独立卫星账本 · 零单向持仓串仓阻塞 · 与主策略 V2.4 相关性仅 0.08
               </div>
             </div>
             <div class="ap-action-row">

@@ -81,6 +81,7 @@ pub(super) struct LimitOcoConfigBody {
     cooldown_hours: Option<i64>,
     daily_loss_limit_r: Option<f64>,
     btc_crash_guard_pct: Option<f64>,
+    b_btc_surge_guard_pct: Option<f64>,
     b_pend_runaway_frac: Option<f64>,
     top_n_liquid: Option<usize>,
     min_daily_vol_usd: Option<f64>,
@@ -139,6 +140,7 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.cooldown_hours { cfg.cooldown_hours = v; }
     if let Some(v) = body.daily_loss_limit_r { cfg.daily_loss_limit_r = v; }
     if let Some(v) = body.btc_crash_guard_pct { cfg.btc_crash_guard_pct = v; }
+    if let Some(v) = body.b_btc_surge_guard_pct { cfg.b_btc_surge_guard_pct = v; }
     if let Some(v) = body.b_pend_runaway_frac { cfg.b_pend_runaway_frac = v; }
     if let Some(v) = body.top_n_liquid { cfg.top_n_liquid = v; }
     if let Some(v) = body.min_daily_vol_usd { cfg.min_daily_vol_usd = v; }
@@ -166,13 +168,14 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 ({:.1}%R) · A同向 多{}/空{} · A阶梯 {:.1}R/{:.1}R · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 ({:.1}%R) · A同向 多{}/空{} · A阶梯 {:.1}R/{:.1}R · B急拉守卫 {:.1}% · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0,
                 cfg.sleeve_a_max_same_side,
                 cfg.sleeve_a_max_same_side_short,
                 cfg.a_tp1_rr,
                 cfg.a_tp2_rr,
+                cfg.b_btc_surge_guard_pct * 100.0,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,
                 cfg.daily_loss_limit_r
@@ -308,9 +311,9 @@ pub(super) async fn limitoco_start(State(state): State<AppState>) -> Response {
             "",
             "",
             if is_live {
-                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.3)".into()
+                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.4)".into()
             } else {
-                "启动 Limit-OCO V2.3 影子引擎".into()
+                "启动 Limit-OCO V2.4 影子引擎".into()
             },
         );
         let p = state.active_path(&guard.config.mode);

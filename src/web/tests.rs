@@ -114,6 +114,7 @@ mod web_tests {
                             "risk_tier": "1.5x",
                             "capital": 25000.0,
                             "daily_loss_limit_r": 6.0,
+                            "b_btc_surge_guard_pct": 0.02,
                             "b_pend_runaway_frac": 0.60,
                             "sleeve_a_max_same_side": 2,
                             "sleeve_a_max_same_side_short": 3,
@@ -137,6 +138,7 @@ mod web_tests {
         assert_eq!(sv["config"]["a_tp1_rr"], 1.2);
         assert_eq!(sv["config"]["a_tp2_rr"], 1.8);
         assert_eq!(sv["config"]["sleeve_b_max_pos"], 3);
+        assert_eq!(sv["config"]["b_btc_surge_guard_pct"], 0.02);
         assert_eq!(sv["config"]["b_pend_runaway_frac"], 0.6);
 
         let flat = app

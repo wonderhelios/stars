@@ -101,6 +101,7 @@ fn d_b_max_sl() -> f64 { 0.20 }
 fn d_cooldown() -> i64 { 72 }
 fn d_daily_loss_r() -> f64 { 6.0 }
 fn d_btc_crash_guard_pct() -> f64 { 0.06 }
+fn d_b_btc_surge_guard_pct() -> f64 { 0.02 }
 fn d_b_pend_runaway_frac() -> f64 { 0.60 }
 fn d_top_n() -> usize { 80 }
 fn d_min_vol() -> f64 { 15_000_000.0 }
@@ -168,6 +169,9 @@ pub struct LimitOcoConfig {
     /// BTC 24h 暴跌防地板追空守卫阈值（默认 0.06 即 -6%；设为 0 关闭）。
     #[serde(default = "d_btc_crash_guard_pct")]
     pub btc_crash_guard_pct: f64,
+    /// 策略 B 防 BTC 6h 急拉逼空守卫阈值（V2.4 默认 0.02 即 +2.0%；设为 0 关闭）。
+    #[serde(default = "d_b_btc_surge_guard_pct")]
+    pub b_btc_surge_guard_pct: f64,
     /// Sleeve B 挂单半途跑飞撤单阈值（占 TP 距离比例，默认 0.60；Sleeve A 固定 1.0）。
     #[serde(default = "d_b_pend_runaway_frac")]
     pub b_pend_runaway_frac: f64,
@@ -223,6 +227,7 @@ impl Default for LimitOcoConfig {
             cooldown_hours: d_cooldown(),
             daily_loss_limit_r: d_daily_loss_r(),
             btc_crash_guard_pct: d_btc_crash_guard_pct(),
+            b_btc_surge_guard_pct: d_b_btc_surge_guard_pct(),
             b_pend_runaway_frac: d_b_pend_runaway_frac(),
             top_n_liquid: d_top_n(),
             min_daily_vol_usd: d_min_vol(),
@@ -327,6 +332,10 @@ impl LimitOcoConfig {
             self.btc_crash_guard_pct = d_btc_crash_guard_pct();
         }
         self.btc_crash_guard_pct = self.btc_crash_guard_pct.clamp(0.0, 0.50);
+        if !self.b_btc_surge_guard_pct.is_finite() || self.b_btc_surge_guard_pct < 0.0 {
+            self.b_btc_surge_guard_pct = d_b_btc_surge_guard_pct();
+        }
+        self.b_btc_surge_guard_pct = self.b_btc_surge_guard_pct.clamp(0.0, 0.30);
         self.cooldown_hours = self.cooldown_hours.clamp(0, 240);
         self.daily_loss_limit_r = self.daily_loss_limit_r.clamp(0.0, 20.0);
         if !self.b_pend_runaway_frac.is_finite() || self.b_pend_runaway_frac <= 0.0 {
@@ -363,9 +372,13 @@ pub struct BtcRegime {
     pub bull_ok: bool,
     pub short_ok: bool,
     #[serde(default)]
+    pub ret6h: f64,
+    #[serde(default)]
     pub ret24h: f64,
     #[serde(default)]
     pub crash_guard_active: bool,
+    #[serde(default)]
+    pub b_surge_guard_active: bool,
     pub funding_rate: f64,
     pub label: String,
 }
@@ -622,6 +635,8 @@ pub struct SignalFunnel {
     pub a_sl_rejected: u64,
     pub a_placed: u64,
     pub b_raw_rip: u64,
+    #[serde(default)]
+    pub b_surge_blocked: u64,
     pub b_rsi_blocked: u64,
     pub b_fund_blocked: u64,
     pub b_sl_rejected: u64,
@@ -810,7 +825,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V2.3 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                "初始化 Limit-OCO V2.4 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,

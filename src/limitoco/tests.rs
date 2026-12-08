@@ -124,7 +124,7 @@ mod tests {
             volume: 30_000.0,
             quote_volume: 3_500_000.0,
         };
-        let ind = compute_indicators(&bars, &[(bars[0].open_time_ms, 0.00002)], 0.35, 72);
+        let ind = compute_indicators(&bars, &[(bars[0].open_time_ms, 0.0)], 0.35, 72);
 
         // Fix 1: BTC < EMA336 blocks A_Long
         let btc_chop = BtcRegime {
@@ -156,7 +156,8 @@ mod tests {
         }
         let b_bars = make_bars(&b_closes, 0.005, 2_000_000.0, 1_700_000_000_000);
         let b_ind = compute_indicators(&b_bars, &[(b_bars[0].open_time_ms, 0.0001)], 0.35, 72);
-        let (sig_b, tag_b) = detect_sleeve_b("SOLUSDT", &b_bars, &b_ind, b_bars.len() - 1, &cfg);
+        let btc_calm = BtcRegime::default();
+        let (sig_b, tag_b) = detect_sleeve_b("SOLUSDT", &b_bars, &b_ind, b_bars.len() - 1, &btc_calm, &cfg);
         assert_eq!(tag_b, "ok");
         let sb = sig_b.unwrap();
         assert_eq!(sb.side, -1);
@@ -619,14 +620,15 @@ mod tests {
         assert!((cfg.max_sl_pct_for("A") - 0.14).abs() < 1e-9);
 
         // Negative funding (-1bp) must now be blocked under V2.2 PosF Sleeve B
+        let btc_calm = BtcRegime::default();
         let neg_ind = compute_indicators(&bars, &[(bars[idx].open_time_ms, -0.0001)], 0.35, 72);
-        let (sig_neg, tag_neg) = detect_sleeve_b("RIPUSDT", &bars, &neg_ind, idx, &cfg);
+        let (sig_neg, tag_neg) = detect_sleeve_b("RIPUSDT", &bars, &neg_ind, idx, &btc_calm, &cfg);
         assert!(sig_neg.is_none());
         assert_eq!(tag_neg, "b_fund_blocked");
 
         // Positive funding (+1bp) passes, uses SL=4.5*ATR / TP=0.40R, and accepts 14% < SL <= 20%
         let pos_ind = compute_indicators(&bars, &[(bars[idx].open_time_ms, 0.0001)], 0.35, 72);
-        let (sig_pos, tag_pos) = detect_sleeve_b("RIPUSDT", &bars, &pos_ind, idx, &cfg);
+        let (sig_pos, tag_pos) = detect_sleeve_b("RIPUSDT", &bars, &pos_ind, idx, &btc_calm, &cfg);
         assert_eq!(tag_pos, "ok");
         let sig = sig_pos.expect("expected valid V2.2 Sleeve B signal");
         assert_eq!(sig.side, -1);
@@ -1073,8 +1075,10 @@ mod tests {
             ema336: 58_000.0,
             bull_ok: false,
             short_ok: true,
+            ret6h: -0.005,
             ret24h: -0.02,
             crash_guard_active: false,
+            b_surge_guard_active: false,
             funding_rate: 0.0001,
             label: "空头趋势".into(),
         };
@@ -1245,8 +1249,10 @@ mod tests {
             ema336: 90_000.0,
             bull_ok: true,
             short_ok: false,
+            ret6h: 0.005,
             ret24h: 0.02,
             crash_guard_active: false,
+            b_surge_guard_active: false,
             funding_rate: 0.0,
             label: "多头".into(),
         };
@@ -1552,5 +1558,115 @@ mod tests {
         assert!(loaded.config.a_has_ladder());
         assert!(!loaded.positions["VVVUSDT"].has_ladder());
         assert!((loaded.positions["VVVUSDT"].effective_orig_qty() - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn v24_symmetric_long_funding_and_b_btc_6h_surge_guard() {
+        use super::signals::{build_btc_regime, build_candidate_radar};
+        use std::collections::BTreeMap;
+
+        let t0 = 1_735_689_600_000i64;
+        let cfg = LimitOcoConfig::default();
+        assert!((cfg.b_btc_surge_guard_pct - 0.02).abs() < 1e-12);
+
+        // 1) Sleeve A Long: positive funding (+0.1bp) MUST be blocked; 0.0bp & negative funding PASS
+        let mut closes = vec![100.0; 360];
+        for i in 0..359 {
+            closes[i] = 100.0 + (i as f64) * 0.05;
+        }
+        closes[359] = closes[358] + 2.5;
+        let mut a_bars = make_bars(&closes, 0.008, 2_000_000.0, t0);
+        a_bars[359].quote_volume = 5_000_000.0;
+        let btc_bull = BtcRegime {
+            bar_ts: a_bars[359].open_time_ms,
+            price: 100_000.0,
+            ema168: 95_000.0,
+            ema336: 90_000.0,
+            bull_ok: true,
+            short_ok: false,
+            ret6h: 0.005,
+            ret24h: 0.02,
+            crash_guard_active: false,
+            b_surge_guard_active: false,
+            funding_rate: 0.0,
+            label: "多头".into(),
+        };
+        let ind_pos = compute_indicators(&a_bars, &[(t0 + 350 * HOUR_MS, 0.00001)], 0.35, 72);
+        let (sig_pos, tag_pos) = detect_sleeve_a("SOLUSDT", &a_bars, &ind_pos, 359, &btc_bull, &cfg);
+        assert!(sig_pos.is_none());
+        assert_eq!(tag_pos, "a_fund_blocked");
+
+        let ind_zero = compute_indicators(&a_bars, &[(t0 + 350 * HOUR_MS, 0.0)], 0.35, 72);
+        let (sig_zero, tag_zero) = detect_sleeve_a("SOLUSDT", &a_bars, &ind_zero, 359, &btc_bull, &cfg);
+        assert_eq!(tag_zero, "ok");
+        assert_eq!(sig_zero.unwrap().side, 1);
+
+        let ind_neg = compute_indicators(&a_bars, &[(t0 + 350 * HOUR_MS, -0.00005)], 0.35, 72);
+        let (sig_neg, tag_neg) = detect_sleeve_a("SOLUSDT", &a_bars, &ind_neg, 359, &btc_bull, &cfg);
+        assert_eq!(tag_neg, "ok");
+        assert_eq!(sig_neg.unwrap().side, 1);
+
+        // 2) Sleeve B BTC 6h surge guard: +1.5% allowed (like ZRO/UNI), +2.6% blocked (like PIEVERSE/BLESS)
+        let mut b_closes = Vec::with_capacity(420);
+        for i in 0..420usize {
+            let c = if i < 348 {
+                200.0 - (i as f64) * (100.0 / 348.0)
+            } else {
+                100.0 + ((i - 347) as f64) * (10.0 / 72.0)
+            };
+            b_closes.push(c);
+        }
+        let b_bars = make_bars(&b_closes, 0.015, 5_000_000.0, t0);
+        let b_idx = b_bars.len() - 1;
+        let b_ind = compute_indicators(&b_bars, &[(b_bars[b_idx].open_time_ms, 0.0001)], 0.35, 72);
+
+        // Build BTC series with +1.5% over last 6h -> guard OFF
+        let mut btc_mild = vec![50_000.0; 420];
+        for k in 1..=6 {
+            btc_mild[b_idx - 6 + k] = 50_000.0 * (1.0 + 0.015 * (k as f64) / 6.0);
+        }
+        let btc_mild_bars = make_bars(&btc_mild, 0.003, 100_000_000.0, t0);
+        let btc_mild_ind = compute_indicators(&btc_mild_bars, &[], 0.35, 72);
+        let reg_mild = build_btc_regime(&btc_mild_bars, &btc_mild_ind, b_idx, btc_mild_bars[b_idx].open_time_ms, &cfg);
+        assert!(!reg_mild.b_surge_guard_active);
+        let (sb_ok, tb_ok) = detect_sleeve_b("VVVUSDT", &b_bars, &b_ind, b_idx, &reg_mild, &cfg);
+        assert_eq!(tb_ok, "ok");
+        assert!(sb_ok.is_some());
+
+        // Build BTC series with +2.6% over last 6h -> guard ACTIVE, blocks Sleeve B & shows in Radar!
+        let mut btc_surge = vec![50_000.0; 420];
+        for k in 1..=6 {
+            btc_surge[b_idx - 6 + k] = 50_000.0 * (1.0 + 0.026 * (k as f64) / 6.0);
+        }
+        let btc_surge_bars = make_bars(&btc_surge, 0.003, 100_000_000.0, t0);
+        let btc_surge_ind = compute_indicators(&btc_surge_bars, &[], 0.35, 72);
+        let reg_surge = build_btc_regime(&btc_surge_bars, &btc_surge_ind, b_idx, btc_surge_bars[b_idx].open_time_ms, &cfg);
+        assert!(reg_surge.b_surge_guard_active);
+        assert!(reg_surge.ret6h >= 0.02);
+        assert!(reg_surge.label.contains("B避险"));
+        let (sb_blk, tb_blk) = detect_sleeve_b("BLESSUSDT", &b_bars, &b_ind, b_idx, &reg_surge, &cfg);
+        assert!(sb_blk.is_none());
+        assert_eq!(tb_blk, "b_surge_blocked");
+
+        let top = vec!["BLESSUSDT".to_string()];
+        let mut sliced = HashMap::new();
+        sliced.insert("BLESSUSDT".to_string(), (b_bars.as_slice(), b_ind, b_idx));
+        let (radar, ready_n, near_n) = build_candidate_radar(
+            &top,
+            &sliced,
+            &reg_surge,
+            &cfg,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            b_bars[b_idx].open_time_ms + HOUR_MS,
+        );
+        assert_eq!(ready_n, 0);
+        assert_eq!(near_n, 0);
+        assert!(radar.iter().any(|r| r.symbol == "BLESSUSDT" && r.status == "blocked" && r.blocker == "BTC急拉避险"));
+
+        // 3) Legacy V2.3 JSON without `b_btc_surge_guard_pct` defaults cleanly to 0.02 (+2.0%)
+        let legacy: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live"}"#).unwrap();
+        assert!((legacy.b_btc_surge_guard_pct - 0.02).abs() < 1e-12);
     }
 }

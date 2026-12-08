@@ -809,8 +809,9 @@ impl LimitOcoState {
                         continue;
                     }
                     if let Some((s_bars, ind, idx)) = sliced.get(sym) {
-                        let (sig, tag) = detect_sleeve_b(sym, s_bars, ind, *idx, &self.config);
+                        let (sig, tag) = detect_sleeve_b(sym, s_bars, ind, *idx, &btc_ctx, &self.config);
                         match tag {
+                            "b_surge_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_surge_blocked += 1; }
                             "b_rsi_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_rsi_blocked += 1; }
                             "b_fund_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_fund_blocked += 1; }
                             "b_sl_rejected" => { self.funnel.b_raw_rip += 1; self.funnel.b_sl_rejected += 1; }
@@ -1058,8 +1059,9 @@ impl LimitOcoState {
                     continue;
                 }
                 if let Some((s_bars, ind, idx)) = sliced.get(sym) {
-                    let (sig, tag) = detect_sleeve_b(sym, s_bars, ind, *idx, &self.config);
+                    let (sig, tag) = detect_sleeve_b(sym, s_bars, ind, *idx, &btc_ctx, &self.config);
                     match tag {
+                        "b_surge_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_surge_blocked += 1; }
                         "b_rsi_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_rsi_blocked += 1; }
                         "b_fund_blocked" => { self.funnel.b_raw_rip += 1; self.funnel.b_fund_blocked += 1; }
                         "b_sl_rejected" => { self.funnel.b_raw_rip += 1; self.funnel.b_sl_rejected += 1; }
