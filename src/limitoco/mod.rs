@@ -7,15 +7,16 @@
 //!   - `/fapi/v1/premiumIndex`（实时标记价与资金费率，每 60s 盯市）
 //!   - `/fapi/v1/fundingRate`（严格 `< bar_close` 已结算资金费率 + 持仓真实资金费现金流）
 //!
-//! 策略核心参数（V2.4 · 35 个月跨牛熊回测 & 2024 盲测牛市 100% 对齐，Std +1285% / Sh 2.46 / DD 22.2%，Stress Sh 1.99，6/6 半年全正）：
+//! 策略核心参数（V2.5 · M2_D_C3 35 个月跨牛熊回测 & 2024 盲测牛市 100% 对齐，Std +1937% / Sh 2.77 / DD 19.8% [p=0.011]，Stress +1079% / Sh 2.33 [p=0.005]，Extreme +551% / Sh 1.82 [p=0.004]，6/6 半年全正）：
 //!   - 标的池：加密货币 + 大宗商品（金银油气铜，含 XAUTUSDT），排除美股永续；每整点动态取 7 日日均成交额 Top-80（>= $15M），排除 72h 内单小时振幅 >= 35% 标的
 //!   - 策略 A（7d 趋势突破，最多 3 仓 / 做多同向最多 2 仓 / 做空同向最多 3 仓 [G6 保护下] / 冷却 72h）：
-//!     - 168h 通道新突破 + 放量 >= 1.3x 24h 均量
+//!     - 168h 通道新突破 + 放量 >= 1.2x 24h 均量（V2.5 放宽至 1.20x 宽高原中心，缓解惰性）
 //!     - 做多：个币 & BTC 均 > EMA168 且 > EMA336，且资金费 <= 0（对称负/零费率逼空启动）
 //!     - 做空：个币 & BTC 均 < EMA168，BTC 24h > -6%（G6 防地板追空），且资金费 >= 0
 //!     - 纯 Maker GTX 限价 `close ∓ 0.15*ATR24`（12h 过期）；SL `2.8*ATR24`（0.5%~14%，静默原位硬止损），纯 Maker 两段阶梯止盈 `50% @ 1.2R + 50% @ 1.8R`，最长持仓 `168h`
 //!   - 策略 B（空头反弹急拉做空，最多 2 仓 / 仅做空 / 冷却 72h）：
-//!     - `close < EMA336` + 72h 涨幅 >= +6% + 因果日线采样 `RSI(2) >= 90` + 正资金费率 `funding >= 0` + BTC 6h 急拉守卫（`BTC 6h < +2.0%`）
+//!     - `close < EMA336` + 72h 涨幅 >= +6% + 因果日线采样 `RSI(2) >= 87.5` + 正资金费率 `funding >= 0` + BTC 6h 急拉守卫（`BTC 6h < +2.0%`）
+//!     - 连续反比波动率仓位（V2.5）：风险权重 `clip(0.09 / SL%, 0.50, 1.25)`，低波稳健币提权、高波易滑点妖币降权，同步对齐挂单总杠杆预检
 //!     - 纯 Maker GTX 挂卖 `close + 0.20*ATR24`（12h 过期；未成交先走 >= 60% 止盈距离则半途跑飞撤单）；SL `4.5*ATR24`（0.5%~20%），高胜率 TP `0.40R`，最长持仓 `96h`
 //!   - 全局风控：总计最多 5 仓、默认 1.5x 档位（单笔 1.2%R 复利，单仓上限 2.2x，总杠杆上限 6.0x）、日内 UTC 已实现亏损 `-6R` 自动熔断。
 //!   - 实盘挂单队列：`free_slots * 2` 竞速池 + 高分替换低分旧挂单 + 5 秒快速成交监听与满槽自动撤余单。
@@ -25,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 86_400_000;
 pub const STRATEGY_ID: &str = "binance_limit_oco_ab_v2_ultrawr";
-pub const ENGINE_VERSION: &str = "v2.4-rust-ultrawr-dyn80-ss3short-lad1218-f0-btc6h2";
+pub const ENGINE_VERSION: &str = "v2.5-rust-ultrawr-dyn80-ss3short-lad1218-f0-btc6h2-av12-br875-binvsl";
 pub(crate) const FAPI_BASE_DEFAULT: &str = "https://fapi.binance.com";
 pub(crate) const MAX_BARS_CACHE: usize = 700;
 pub(crate) const COLD_FETCH_LIMIT: usize = 650;

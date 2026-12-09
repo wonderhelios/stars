@@ -342,11 +342,13 @@ export function createLimitOcoView() {
               : "BTC震荡观望";
       const bSurgeThresh = Number(cfg.b_btc_surge_guard_pct ?? 0.02);
       const bSurgeLabel = bSurgeThresh > 0 ? ` · BTC6h<+${(bSurgeThresh * 100).toFixed(1).replace(/\.0$/, "")}%` : "";
+      const bRsiMin = Number(cfg.b_rsi2_min ?? 87.5);
+      const bRsiLabel = bRsiMin.toFixed(1).replace(/\.0$/, "");
       const bGate = !cfg.enabled_b
         ? "已关闭"
         : btc.b_surge_guard_active
           ? `BTC急拉避险暂停 (BTC6h ${fmtPct((btc.ret6h || 0) * 100, 1, true)})`
-          : `扫描中 (72h≥+6% · RSI2≥90 · 正费率${bSurgeLabel})`;
+          : `扫描中 (72h≥+6% · RSI2≥${bRsiLabel} · 正费率${bSurgeLabel})`;
       const readyN = Number(uni.radar_ready_count) || 0;
       const nearN = Number(uni.radar_near_count) || 0;
       const blockedN = Math.max(0, radarList.length - readyN - nearN);
@@ -598,7 +600,7 @@ export function createLimitOcoView() {
 
           <div class="ap-bento-card" style="gap:10px">
             <div class="ap-hero-top">
-              <span class="ap-eyebrow">双策略引擎 V2.4</span>
+              <span class="ap-eyebrow">双策略引擎 V2.5</span>
               <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
                 ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
               </button>
@@ -776,7 +778,7 @@ export function createLimitOcoView() {
       <div class="ap-page-head">
         <div>
           <h1 class="ap-page-title">策略与风控设置</h1>
-          <div class="ap-page-sub">Limit-OCO V2.4 · 全仓单向持仓 · A 对称费率 + 阶梯止盈 · B 防 BTC 6h 急拉守卫</div>
+          <div class="ap-page-sub">Limit-OCO V2.5 · A 量比 1.2x + 对称费率 + 阶梯止盈 · B RSI2≥87.5 + 反比波动率仓位 + BTC 6h 急拉守卫</div>
         </div>
       </div>
 
@@ -812,7 +814,7 @@ export function createLimitOcoView() {
             <div class="ap-card-head">
               <div>
                 <h2 class="ap-card-title">精细参数</h2>
-                <div class="ap-card-sub">策略 A (对称费率 ≤0/≥0 · 阶梯 1.2R/1.8R · 多2/空3) + 策略 B (4.5ATR/0.40R · BTC6h急拉守卫)</div>
+                <div class="ap-card-sub">策略 A (量比 1.2x · 对称费率 ≤0/≥0 · 阶梯 1.2R/1.8R) + 策略 B (RSI2≥87.5 · 反比SL仓位 · BTC6h守卫)</div>
               </div>
               <button type="button" class="pm-btn sm" id="lo-btn-def">恢复 1.0x 默认</button>
             </div>
@@ -823,12 +825,15 @@ export function createLimitOcoView() {
               <div class="field"><label>总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 4.5}" /></div>
               <div class="field"><label>A 最大止损 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
               <div class="field"><label>B 最大止损 (%)</label><input id="lo-f-bmaxsl" type="number" step="1" min="6" max="30" value="${((cfg.b_max_sl_pct ?? 0.20) * 100).toFixed(1)}" /></div>
+              <div class="field"><label>A 突破量比 (x)</label><input id="lo-f-avolm" type="number" step="0.05" min="0.5" max="5" value="${(cfg.a_vol_mult ?? 1.2).toFixed(2)}" /></div>
               <div class="field"><label>A 阶梯 TP1 (R)</label><input id="lo-f-atp1" type="number" step="0.1" min="0.4" max="5" value="${(cfg.a_tp1_rr ?? 1.2).toFixed(1)}" /></div>
               <div class="field"><label>A 阶梯 TP2 (R)</label><input id="lo-f-atp2" type="number" step="0.1" min="0" max="8" value="${(cfg.a_tp2_rr ?? 1.8).toFixed(1)}" /></div>
               <div class="field"><label>A 多单同向上限</label><input id="lo-f-assl" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side ?? 2}" /></div>
               <div class="field"><label>A 空单同向上限</label><input id="lo-f-asss" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side_short ?? 3}" /></div>
               <div class="field"><label>单币冷却 (h)</label><input id="lo-f-cool" type="number" step="6" min="0" max="240" value="${cfg.cooldown_hours ?? 72}" /></div>
               <div class="field"><label>UTC 日内熔断 (R)</label><input id="lo-f-brk" type="number" step="0.5" min="0" max="20" value="${cfg.daily_loss_limit_r ?? 6.0}" /></div>
+              <div class="field"><label>B 日RSI2下限</label><input id="lo-f-brsi" type="number" step="0.5" min="50" max="99" value="${(cfg.b_rsi2_min ?? 87.5).toFixed(1)}" /></div>
+              <div class="field"><label>B 反比仓位基准SL (%)</label><input id="lo-f-binvsl" type="number" step="0.5" min="0" max="30" value="${((cfg.b_inv_sl_ref ?? 0.09) * 100).toFixed(1)}" /></div>
               <div class="field"><label>B BTC6h急拉守卫 (%)</label><input id="lo-f-bsurge" type="number" step="0.5" min="0" max="30" value="${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(1)}" /></div>
               <div class="field"><label>B 跑飞撤单 (%)</label><input id="lo-f-brun" type="number" step="5" min="10" max="100" value="${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}" /></div>
               <div class="field"><label>最大并发持仓</label><input id="lo-f-maxpos" type="number" min="1" max="12" value="${cfg.max_total_positions ?? 5}" /></div>
@@ -838,8 +843,8 @@ export function createLimitOcoView() {
             </div>
             <div class="check-grid">
               <label class="check-row"><div><strong>复利滚存</strong><small>1R 随权益自动缩放</small></div><input id="lo-f-comp" type="checkbox" ${cfg.compounding !== false ? "checked" : ""} /></label>
-              <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>对称费率 ≤0/≥0 · 阶梯 1.2R/1.8R</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
-              <label class="check-row"><div><strong>策略 B · 3d 急拉空</strong><small>4.5ATR/0.40R · 正费率 · BTC6h守卫</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
+              <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>量比 1.2x · 对称费率 ≤0/≥0 · 阶梯 1.2R/1.8R</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
+              <label class="check-row"><div><strong>策略 B · 3d 急拉空</strong><small>RSI2≥87.5 · 反比SL仓位 · BTC6h守卫</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
             </div>
           </section>
         </div>
@@ -954,12 +959,15 @@ export function createLimitOcoView() {
       }
       document.getElementById("lo-f-maxsl").value = "14.0";
       document.getElementById("lo-f-bmaxsl").value = "20.0";
+      document.getElementById("lo-f-avolm").value = "1.20";
       document.getElementById("lo-f-atp1").value = "1.2";
       document.getElementById("lo-f-atp2").value = "1.8";
       document.getElementById("lo-f-assl").value = "2";
       document.getElementById("lo-f-asss").value = "3";
       document.getElementById("lo-f-cool").value = "72";
       document.getElementById("lo-f-brk").value = "6.0";
+      document.getElementById("lo-f-brsi").value = "87.5";
+      document.getElementById("lo-f-binvsl").value = "9.0";
       document.getElementById("lo-f-bsurge").value = "2.0";
       document.getElementById("lo-f-brun").value = "60";
       document.getElementById("lo-f-maxpos").value = "5";
@@ -973,9 +981,13 @@ export function createLimitOcoView() {
       const bMax = parseInt(document.getElementById("lo-f-bmax")?.value || "2", 10);
       const aSsLong = parseInt(document.getElementById("lo-f-assl")?.value || "2", 10);
       const aSsShort = parseInt(document.getElementById("lo-f-asss")?.value || "3", 10);
+      const aVolMult = Number(document.getElementById("lo-f-avolm")?.value) || 1.2;
       const aTp1 = Number(document.getElementById("lo-f-atp1")?.value) || 1.2;
       const aTp2Raw = Number(document.getElementById("lo-f-atp2")?.value);
       const aTp2 = Number.isFinite(aTp2Raw) ? aTp2Raw : 1.8;
+      const bRsiMin = Number(document.getElementById("lo-f-brsi")?.value) || 87.5;
+      const bInvSlRaw = Number(document.getElementById("lo-f-binvsl")?.value);
+      const bInvSlRef = Number.isFinite(bInvSlRaw) ? Math.max(0, bInvSlRaw) / 100 : 0.09;
       const bSurgeRaw = Number(document.getElementById("lo-f-bsurge")?.value);
       const bSurgePct = Number.isFinite(bSurgeRaw) ? Math.max(0, bSurgeRaw) / 100 : 0.02;
       const payload = {
@@ -986,12 +998,15 @@ export function createLimitOcoView() {
         max_total_gross_lev: Number(document.getElementById("lo-f-grosslev")?.value) || 4.5,
         max_sl_pct: (Number(document.getElementById("lo-f-maxsl")?.value) || 14) / 100,
         b_max_sl_pct: (Number(document.getElementById("lo-f-bmaxsl")?.value) || 20) / 100,
+        a_vol_mult: aVolMult,
         a_tp1_rr: aTp1,
         a_tp2_rr: aTp2,
         sleeve_a_max_same_side: aSsLong,
         sleeve_a_max_same_side_short: aSsShort,
         cooldown_hours: parseInt(document.getElementById("lo-f-cool")?.value || "72", 10),
         daily_loss_limit_r: Number(document.getElementById("lo-f-brk")?.value) || 6.0,
+        b_rsi2_min: bRsiMin,
+        b_inv_sl_ref: bInvSlRef,
         b_btc_surge_guard_pct: bSurgePct,
         b_pend_runaway_frac: (Number(document.getElementById("lo-f-brun")?.value) || 60) / 100,
         max_total_positions: parseInt(document.getElementById("lo-f-maxpos")?.value || "5", 10),

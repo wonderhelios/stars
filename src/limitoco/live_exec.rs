@@ -1346,7 +1346,8 @@ async fn submit_live_signals(
         }
 
         let size_base = if state.config.compounding { equity } else { state.capital };
-        let risk_usd = size_base * state.config.risk_per_trade;
+        let risk_scale = state.config.risk_scale_for(&sig.sleeve, sl_dist);
+        let risk_usd = size_base * state.config.risk_per_trade * risk_scale;
         let notional = (risk_usd / sl_dist).min(size_base * state.config.max_pos_lev);
         if state.gross_notional + batch_notional + notional > equity * state.config.max_total_gross_lev {
             continue;
@@ -1418,14 +1419,19 @@ async fn submit_live_signals(
                 } else {
                     format!("TP +{:.1}%", sig.tp_pct * 100.0)
                 };
+                let scale_desc = if (risk_scale - 1.0).abs() > 0.005 {
+                    format!(" · 权重 {:.2}R", risk_scale)
+                } else {
+                    String::new()
+                };
                 state.log_event(
                     ts_ms,
                     "SIGNAL",
                     &sym,
                     &sig.sleeve,
                     format!(
-                        "[{}] {} 实盘挂{} GTX @ {} × {}（OID {} · SL -{:.1}% / {}）",
-                        sig.sleeve, sym, side_cn, lim_str, qty_str, ord.order_id, sl_dist * 100.0, tp_desc
+                        "[{}] {} 实盘挂{} GTX @ {} × {}（OID {} · SL -{:.1}% / {}{}）",
+                        sig.sleeve, sym, side_cn, lim_str, qty_str, ord.order_id, sl_dist * 100.0, tp_desc, scale_desc
                     ),
                 );
                 state.pending.insert(

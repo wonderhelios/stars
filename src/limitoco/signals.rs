@@ -289,7 +289,7 @@ pub fn detect_sleeve_a(
     const LOOKBACK: usize = 168;
     const LIMIT_ATR: f64 = 0.15;
     const SL_ATR: f64 = 2.8;
-    const VOL_MULT: f64 = 1.3;
+    let vol_mult = cfg.a_vol_mult;
 
     if idx < 340 || idx >= bars.len() {
         return (None, "warmup");
@@ -329,7 +329,7 @@ pub fn detect_sleeve_a(
     if side == 0 {
         return (None, "no_cross");
     }
-    if qv < VOL_MULT * avg_qv {
+    if qv < vol_mult * avg_qv {
         return (None, "a_vol_blocked");
     }
     if side == 1 && !btc.bull_ok {
@@ -407,10 +407,10 @@ pub fn detect_sleeve_b(
 ) -> (Option<SignalOrder>, &'static str) {
     const DROP_HOURS: usize = 72;
     const RIP_PCT: f64 = 0.06;
-    const RSI2_MIN: f64 = 90.0;
     const LIMIT_ATR: f64 = 0.20;
     const SL_ATR: f64 = 4.5;
     const TP_RR: f64 = 0.40;
+    let rsi2_min = cfg.b_rsi2_min;
 
     if idx < 340 || idx >= bars.len() {
         return (None, "warmup");
@@ -432,7 +432,7 @@ pub fn detect_sleeve_b(
         return (None, "b_surge_blocked");
     }
     let rsi2 = ind.rsi2_d[idx];
-    if rsi2 < RSI2_MIN {
+    if rsi2 < rsi2_min {
         return (None, "b_rsi_blocked");
     }
     let fr = ind.last_funding[idx];
@@ -481,7 +481,7 @@ pub fn detect_sleeve_b(
 }
 
 /// Build the Top-N candidate radar snapshot for both Sleeve A (within 3% of 7d breakout)
-/// and Sleeve B (bear bounce `>= +3%` over 72h approaching `+6%` & `RSI2 >= 90`).
+/// and Sleeve B (bear bounce `>= +3%` over 72h approaching `+6%` & `RSI2 >= cfg.b_rsi2_min`).
 /// Returns `(rows, ready_count, near_count)`.
 pub(crate) fn build_candidate_radar(
     top_liquid: &[String],
@@ -544,19 +544,19 @@ pub(crate) fn build_candidate_radar(
                     let sl_pct = (2.8 * atr) / lim.max(1e-12);
                     let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.max_sl_pct;
                     let (status, blocker) = if a_cd {
-                        ("blocked", "冷却中")
+                        ("blocked", "冷却中".to_string())
                     } else if !btc.bull_ok {
-                        ("blocked", "BTC非多头")
+                        ("blocked", "BTC非多头".to_string())
                     } else if fr > 0.0 {
-                        ("blocked", "正费率拦")
+                        ("blocked", "正费率拦".to_string())
                     } else if !sl_ok {
-                        ("blocked", "SL超限")
+                        ("blocked", "SL超限".to_string())
                     } else if gap_pct > 0.0 {
-                        ("near", "待破7d高")
-                    } else if vol_ratio < 1.3 {
-                        ("blocked", "量比<1.3x")
+                        ("near", "待破7d高".to_string())
+                    } else if vol_ratio < cfg.a_vol_mult {
+                        ("blocked", format!("量比<{:.2}x", cfg.a_vol_mult))
                     } else {
-                        ("ready", "已达标")
+                        ("ready", "已达标".to_string())
                     };
                     let metric_label = if gap_pct > 0.0 {
                         format!("距7d高 {:.1}% · 量比 {:.1}x", gap_pct, vol_ratio)
@@ -587,21 +587,21 @@ pub(crate) fn build_candidate_radar(
                     let sl_pct = (2.8 * atr) / lim.max(1e-12);
                     let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.max_sl_pct;
                     let (status, blocker) = if a_cd {
-                        ("blocked", "冷却中")
+                        ("blocked", "冷却中".to_string())
                     } else if btc.crash_guard_active {
-                        ("blocked", "暴跌防追空")
+                        ("blocked", "暴跌防追空".to_string())
                     } else if !btc.short_ok {
-                        ("blocked", "BTC非空头")
+                        ("blocked", "BTC非空头".to_string())
                     } else if fr < 0.0 {
-                        ("blocked", "负费率拦")
+                        ("blocked", "负费率拦".to_string())
                     } else if !sl_ok {
-                        ("blocked", "SL超限")
+                        ("blocked", "SL超限".to_string())
                     } else if gap_pct > 0.0 {
-                        ("near", "待破7d低")
-                    } else if vol_ratio < 1.3 {
-                        ("blocked", "量比<1.3x")
+                        ("near", "待破7d低".to_string())
+                    } else if vol_ratio < cfg.a_vol_mult {
+                        ("blocked", format!("量比<{:.2}x", cfg.a_vol_mult))
                     } else {
-                        ("ready", "已达标")
+                        ("ready", "已达标".to_string())
                     };
                     let metric_label = if gap_pct > 0.0 {
                         format!("距7d低 {:.1}% · 量比 {:.1}x", gap_pct, vol_ratio)
@@ -636,6 +636,12 @@ pub(crate) fn build_candidate_radar(
                     let lim = cl + 0.20 * atr;
                     let sl_pct = (4.5 * atr) / lim.max(1e-12);
                     let sl_ok = sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.b_max_sl_pct;
+                    let rsi2_min = cfg.b_rsi2_min;
+                    let rsi2_lbl = if (rsi2_min - rsi2_min.round()).abs() < 1e-6 {
+                        format!("{:.0}", rsi2_min)
+                    } else {
+                        format!("{:.1}", rsi2_min)
+                    };
                     let (status, blocker) = if b_cd {
                         ("blocked", "冷却中".to_string())
                     } else if btc.b_surge_guard_active {
@@ -646,9 +652,9 @@ pub(crate) fn build_candidate_radar(
                         ("blocked", "SL超限".to_string())
                     } else if ret72 < 0.06 {
                         ("near", "72h待达+6%".to_string())
-                    } else if rsi2 < 90.0 {
+                    } else if rsi2 < rsi2_min {
                         let st = if rsi2 >= 75.0 { "near" } else { "blocked" };
-                        (st, format!("RSI2 {:.0}/90", rsi2))
+                        (st, format!("RSI2 {:.0}/{}", rsi2, rsi2_lbl))
                     } else {
                         ("ready", "已达标".to_string())
                     };
@@ -659,7 +665,7 @@ pub(crate) fn build_candidate_radar(
                         price: cl,
                         trigger_px: base_cl * 1.06,
                         gap_pct: (gap_pct * 100.0).round() / 100.0,
-                        metric_label: format!("72h {:+.1}% · RSI2 {:.0}/90", ret72 * 100.0, rsi2),
+                        metric_label: format!("72h {:+.1}% · RSI2 {:.0}/{}", ret72 * 100.0, rsi2, rsi2_lbl),
                         funding_bp: fr_bp,
                         status: status.into(),
                         blocker,

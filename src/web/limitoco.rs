@@ -82,6 +82,9 @@ pub(super) struct LimitOcoConfigBody {
     daily_loss_limit_r: Option<f64>,
     btc_crash_guard_pct: Option<f64>,
     b_btc_surge_guard_pct: Option<f64>,
+    a_vol_mult: Option<f64>,
+    b_rsi2_min: Option<f64>,
+    b_inv_sl_ref: Option<f64>,
     b_pend_runaway_frac: Option<f64>,
     top_n_liquid: Option<usize>,
     min_daily_vol_usd: Option<f64>,
@@ -141,6 +144,9 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.daily_loss_limit_r { cfg.daily_loss_limit_r = v; }
     if let Some(v) = body.btc_crash_guard_pct { cfg.btc_crash_guard_pct = v; }
     if let Some(v) = body.b_btc_surge_guard_pct { cfg.b_btc_surge_guard_pct = v; }
+    if let Some(v) = body.a_vol_mult { cfg.a_vol_mult = v; }
+    if let Some(v) = body.b_rsi2_min { cfg.b_rsi2_min = v; }
+    if let Some(v) = body.b_inv_sl_ref { cfg.b_inv_sl_ref = v; }
     if let Some(v) = body.b_pend_runaway_frac { cfg.b_pend_runaway_frac = v; }
     if let Some(v) = body.top_n_liquid { cfg.top_n_liquid = v; }
     if let Some(v) = body.min_daily_vol_usd { cfg.min_daily_vol_usd = v; }
@@ -168,13 +174,16 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 ({:.1}%R) · A同向 多{}/空{} · A阶梯 {:.1}R/{:.1}R · B急拉守卫 {:.1}% · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 ({:.1}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0,
+                cfg.a_vol_mult,
                 cfg.sleeve_a_max_same_side,
                 cfg.sleeve_a_max_same_side_short,
                 cfg.a_tp1_rr,
                 cfg.a_tp2_rr,
+                cfg.b_rsi2_min,
+                cfg.b_inv_sl_ref * 100.0,
                 cfg.b_btc_surge_guard_pct * 100.0,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,
@@ -311,9 +320,9 @@ pub(super) async fn limitoco_start(State(state): State<AppState>) -> Response {
             "",
             "",
             if is_live {
-                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.4)".into()
+                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.5)".into()
             } else {
-                "启动 Limit-OCO V2.4 影子引擎".into()
+                "启动 Limit-OCO V2.5 影子引擎".into()
             },
         );
         let p = state.active_path(&guard.config.mode);

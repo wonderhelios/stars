@@ -585,7 +585,9 @@ impl LimitOcoState {
                     continue;
                 }
                 let size_base = if self.config.compounding { equity } else { self.capital };
-                let risk_usd = size_base * self.config.risk_per_trade;
+                let risk_usd = size_base
+                    * self.config.risk_per_trade
+                    * self.config.risk_scale_for(&pend.sleeve, sl_dist);
                 let notional = (risk_usd / sl_dist).min(size_base * self.config.max_pos_lev);
                 if gross_notional + notional > equity * self.config.max_total_gross_lev {
                     continue;
@@ -1190,7 +1192,9 @@ impl LimitOcoState {
                     continue;
                 }
                 let size_base = if self.config.compounding { equity } else { self.capital };
-                let risk_usd = size_base * self.config.risk_per_trade;
+                let risk_usd = size_base
+                    * self.config.risk_per_trade
+                    * self.config.risk_scale_for(&pend.sleeve, sl_dist);
                 let notional = (risk_usd / sl_dist).min(size_base * self.config.max_pos_lev);
                 if gross_notional + notional > equity * self.config.max_total_gross_lev {
                     continue;

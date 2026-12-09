@@ -102,6 +102,9 @@ fn d_cooldown() -> i64 { 72 }
 fn d_daily_loss_r() -> f64 { 6.0 }
 fn d_btc_crash_guard_pct() -> f64 { 0.06 }
 fn d_b_btc_surge_guard_pct() -> f64 { 0.02 }
+fn d_a_vol_mult() -> f64 { 1.20 }
+fn d_b_rsi2_min() -> f64 { 87.5 }
+fn d_b_inv_sl_ref() -> f64 { 0.09 }
 fn d_b_pend_runaway_frac() -> f64 { 0.60 }
 fn d_top_n() -> usize { 80 }
 fn d_min_vol() -> f64 { 15_000_000.0 }
@@ -172,6 +175,15 @@ pub struct LimitOcoConfig {
     /// 策略 B 防 BTC 6h 急拉逼空守卫阈值（V2.4 默认 0.02 即 +2.0%；设为 0 关闭）。
     #[serde(default = "d_b_btc_surge_guard_pct")]
     pub b_btc_surge_guard_pct: f64,
+    /// 策略 A 突破量能倍数下限（V2.5 M2_D_C3 默认 1.20x，宽高原中心 1.05..1.25）。
+    #[serde(default = "d_a_vol_mult")]
+    pub a_vol_mult: f64,
+    /// 策略 B 因果日线 RSI(2) 下限（V2.5 M2_D_C3 默认 87.5）。
+    #[serde(default = "d_b_rsi2_min")]
+    pub b_rsi2_min: f64,
+    /// 策略 B 连续反比波动率仓位基准 SL 比例（V2.5 M2_D_C3 默认 0.09，权重 `clip(ref / SL%, 0.50, 1.25)`；设为 0 关闭）。
+    #[serde(default = "d_b_inv_sl_ref")]
+    pub b_inv_sl_ref: f64,
     /// Sleeve B 挂单半途跑飞撤单阈值（占 TP 距离比例，默认 0.60；Sleeve A 固定 1.0）。
     #[serde(default = "d_b_pend_runaway_frac")]
     pub b_pend_runaway_frac: f64,
@@ -228,6 +240,9 @@ impl Default for LimitOcoConfig {
             daily_loss_limit_r: d_daily_loss_r(),
             btc_crash_guard_pct: d_btc_crash_guard_pct(),
             b_btc_surge_guard_pct: d_b_btc_surge_guard_pct(),
+            a_vol_mult: d_a_vol_mult(),
+            b_rsi2_min: d_b_rsi2_min(),
+            b_inv_sl_ref: d_b_inv_sl_ref(),
             b_pend_runaway_frac: d_b_pend_runaway_frac(),
             top_n_liquid: d_top_n(),
             min_daily_vol_usd: d_min_vol(),
@@ -268,6 +283,16 @@ impl LimitOcoConfig {
 
     pub fn a_has_ladder(&self) -> bool {
         self.a_tp2_rr > self.a_tp1_rr + 1e-6 && self.a_tp1_frac > 0.05 && self.a_tp1_frac < 0.95
+    }
+
+    /// 策略 B 连续反比波动率风险权重（V2.5 `M2_D_C3`：`clip(b_inv_sl_ref / max(sl_dist, 0.01), 0.50, 1.25)`）。
+    /// 策略 A 或 `b_inv_sl_ref <= 0` 时固定返回 `1.0`。
+    pub fn risk_scale_for(&self, sleeve: &str, sl_dist: f64) -> f64 {
+        if sleeve == "B" && self.b_inv_sl_ref > 0.0 {
+            (self.b_inv_sl_ref / sl_dist.max(0.01)).clamp(0.50, 1.25)
+        } else {
+            1.0
+        }
     }
 
     pub fn apply_tier_preset(&mut self, tier: &str) {
@@ -336,6 +361,18 @@ impl LimitOcoConfig {
             self.b_btc_surge_guard_pct = d_b_btc_surge_guard_pct();
         }
         self.b_btc_surge_guard_pct = self.b_btc_surge_guard_pct.clamp(0.0, 0.30);
+        if !self.a_vol_mult.is_finite() || self.a_vol_mult <= 0.0 {
+            self.a_vol_mult = d_a_vol_mult();
+        }
+        self.a_vol_mult = self.a_vol_mult.clamp(0.5, 5.0);
+        if !self.b_rsi2_min.is_finite() || self.b_rsi2_min <= 0.0 {
+            self.b_rsi2_min = d_b_rsi2_min();
+        }
+        self.b_rsi2_min = self.b_rsi2_min.clamp(50.0, 99.0);
+        if !self.b_inv_sl_ref.is_finite() || self.b_inv_sl_ref < 0.0 {
+            self.b_inv_sl_ref = d_b_inv_sl_ref();
+        }
+        self.b_inv_sl_ref = self.b_inv_sl_ref.clamp(0.0, 0.30);
         self.cooldown_hours = self.cooldown_hours.clamp(0, 240);
         self.daily_loss_limit_r = self.daily_loss_limit_r.clamp(0.0, 20.0);
         if !self.b_pend_runaway_frac.is_finite() || self.b_pend_runaway_frac <= 0.0 {
@@ -825,7 +862,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V2.4 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                "初始化 Limit-OCO V2.5 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,

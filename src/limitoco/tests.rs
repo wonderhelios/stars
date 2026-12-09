@@ -1669,4 +1669,137 @@ mod tests {
         let legacy: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live"}"#).unwrap();
         assert!((legacy.b_btc_surge_guard_pct - 0.02).abs() < 1e-12);
     }
+
+    #[test]
+    fn v25_m2_d_c3_vol_rsi_and_b_inv_sl_sizing() {
+        let cfg = LimitOcoConfig::default();
+        assert!((cfg.a_vol_mult - 1.20).abs() < 1e-12);
+        assert!((cfg.b_rsi2_min - 87.5).abs() < 1e-12);
+        assert!((cfg.b_inv_sl_ref - 0.09).abs() < 1e-12);
+
+        // 1) risk_scale_for("B", sl_dist) = clip(0.09 / max(sl_dist, 0.01), 0.50, 1.25); A always 1.0
+        assert!((cfg.risk_scale_for("A", 0.05) - 1.0).abs() < 1e-12);
+        assert!((cfg.risk_scale_for("A", 0.14) - 1.0).abs() < 1e-12);
+        assert!((cfg.risk_scale_for("B", 0.06) - 1.25).abs() < 1e-12); // 0.09/0.06 = 1.50 -> 1.25
+        assert!((cfg.risk_scale_for("B", 0.09) - 1.00).abs() < 1e-12); // exact 1.00
+        assert!((cfg.risk_scale_for("B", 0.15) - 0.60).abs() < 1e-12); // 0.09/0.15 = 0.60
+        assert!((cfg.risk_scale_for("B", 0.20) - 0.50).abs() < 1e-12); // 0.09/0.20 = 0.45 -> 0.50
+        let mut cfg_off = cfg.clone();
+        cfg_off.b_inv_sl_ref = 0.0;
+        assert!((cfg_off.risk_scale_for("B", 0.18) - 1.0).abs() < 1e-12);
+
+        // 2) Sleeve A a_vol_mult = 1.20 passes 1.25x breakout while blocking 1.15x
+        let t0 = 1_750_000_000_000i64;
+        let mut up_px: Vec<f64> = (0..380).map(|i| 100.0 + (i as f64) * 0.05).collect();
+        let a_idx = up_px.len() - 1;
+        up_px[a_idx - 1] = 117.0;
+        up_px[a_idx] = 126.0;
+        let mut a_bars_pass = make_bars(&up_px, 0.005, 5_000_000.0, t0);
+        a_bars_pass[a_idx].quote_volume = 5_000_000.0 * 1.25;
+        let a_ind_pass = compute_indicators(&a_bars_pass, &[], 0.35, 72);
+        let btc_bull = BtcRegime {
+            bar_ts: a_bars_pass[a_idx].open_time_ms,
+            price: 100_000.0,
+            ema168: 95_000.0,
+            ema336: 90_000.0,
+            bull_ok: true,
+            short_ok: false,
+            ret6h: 0.005,
+            ret24h: 0.01,
+            crash_guard_active: false,
+            b_surge_guard_active: false,
+            funding_rate: 0.0,
+            label: "多头".into(),
+        };
+        let (sa_ok, ta_ok) = detect_sleeve_a("ETHUSDT", &a_bars_pass, &a_ind_pass, a_idx, &btc_bull, &cfg);
+        assert!(sa_ok.is_some(), "1.25x vol should pass V2.5 a_vol_mult=1.20, got {ta_ok}");
+
+        let mut a_bars_low = a_bars_pass.clone();
+        a_bars_low[a_idx].quote_volume = 5_000_000.0 * 1.15;
+        let a_ind_low = compute_indicators(&a_bars_low, &[], 0.35, 72);
+        let (sa_blk, ta_blk) = detect_sleeve_a("ETHUSDT", &a_bars_low, &a_ind_low, a_idx, &btc_bull, &cfg);
+        assert!(sa_blk.is_none());
+        assert_eq!(ta_blk, "a_vol_blocked");
+
+        // 3) Sleeve B b_rsi2_min = 87.5 passes rsi2 = 88.5 while blocking 86.0
+        let mut b_px = vec![100.0; 400];
+        for i in 0..320 {
+            b_px[i] = 100.0 - (i as f64) * 0.15;
+        }
+        for i in 320..400 {
+            b_px[i] = 52.0 + ((i - 320) as f64) * 0.08;
+        }
+        let b_idx = 399;
+        let b_bars = make_bars(&b_px, 0.004, 10_000_000.0, t0);
+        let mut b_ind = compute_indicators(&b_bars, &[], 0.35, 72);
+        let btc_calm = BtcRegime {
+            bar_ts: b_bars[b_idx].open_time_ms,
+            price: 90_000.0,
+            ema168: 92_000.0,
+            ema336: 95_000.0,
+            bull_ok: false,
+            short_ok: true,
+            ret6h: 0.005,
+            ret24h: 0.0,
+            crash_guard_active: false,
+            b_surge_guard_active: false,
+            funding_rate: 0.0,
+            label: "空头".into(),
+        };
+        b_ind.rsi2_d[b_idx] = 88.5;
+        let (sb_ok, tb_ok) = detect_sleeve_b("SOLUSDT", &b_bars, &b_ind, b_idx, &btc_calm, &cfg);
+        assert!(sb_ok.is_some(), "RSI2=88.5 should pass V2.5 b_rsi2_min=87.5, got {tb_ok}");
+        b_ind.rsi2_d[b_idx] = 86.0;
+        let (sb_blk, tb_blk) = detect_sleeve_b("SOLUSDT", &b_bars, &b_ind, b_idx, &btc_calm, &cfg);
+        assert!(sb_blk.is_none());
+        assert_eq!(tb_blk, "b_rsi_blocked");
+
+        // 4) Shadow fill scales Sleeve B position risk_usd by risk_scale_for("B", sl_dist)
+        let mut st = LimitOcoState::new_with_config(cfg.clone(), t0);
+        st.pending.insert(
+            "HIGHVOLUSDT".into(),
+            PendingOrder {
+                sleeve: "B".into(),
+                symbol: "HIGHVOLUSDT".into(),
+                side: -1,
+                limit_px: 100.0,
+                mark_px: 99.0,
+                dist_to_fill_pct: 1.0,
+                sl_px: 118.0, // sl_dist = 0.18 -> scale = 0.09/0.18 = 0.50
+                tp_px: 92.8,
+                tp2_px: 0.0,
+                tp1_frac: 1.0,
+                sl_pct: 18.0,
+                tp_pct: 7.2,
+                expire_hours: 12,
+                max_hold_bars: 96,
+                age_hours: 1,
+                score: 0.10,
+                funding_bp: 0.5,
+                created_ts: t0,
+                reason: "test".into(),
+                exchange_order_id: None,
+                client_order_id: None,
+                order_qty: 0.0,
+            },
+        );
+        let mut marks = HashMap::new();
+        marks.insert("HIGHVOLUSDT".into(), 100.2); // exceeds limit_px * (1 + entry_pen)
+        let mut cls = HashMap::new();
+        cls.insert("HIGHVOLUSDT".into(), "crypto".into());
+        st.process_intrabar_marks(&marks, &cls, t0 + 60_000);
+        let pos = st.positions.get("HIGHVOLUSDT").expect("B pending should fill intrabar");
+        let expected_risk = cfg.capital * cfg.risk_per_trade * 0.50;
+        assert!(
+            (pos.risk_usd - expected_risk).abs() < 1e-6,
+            "expected scaled risk_usd={expected_risk}, got {}",
+            pos.risk_usd
+        );
+
+        // 5) Legacy V2.4 JSON without V2.5 fields defaults cleanly to M2_D_C3 values
+        let legacy: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live","b_btc_surge_guard_pct":0.02}"#).unwrap();
+        assert!((legacy.a_vol_mult - 1.20).abs() < 1e-12);
+        assert!((legacy.b_rsi2_min - 87.5).abs() < 1e-12);
+        assert!((legacy.b_inv_sl_ref - 0.09).abs() < 1e-12);
+    }
 }

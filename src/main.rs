@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
     let app = web::router(state);
     let addr = std::env::var("STARS_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    info!("stars Limit-OCO V2.4 + Squeeze Shadow listening on http://{addr} (mode={mode_tag})");
+    info!("stars Limit-OCO V2.5 + Squeeze Shadow listening on http://{addr} (mode={mode_tag})");
     info!(
         "shadow ledger: {} | live ledger: {} | squeeze shadow: {}",
         shadow_path.display(),
