@@ -556,12 +556,12 @@ export function createLimitOcoView() {
         <!-- Row 2: Apple 3-Card Bento Strip (Controls · Market & Risk · Sleeves) -->
         <section class="ap-bento-3">
           <div class="ap-bento-card">
-            <div>
-              <div class="ap-hero-top" style="margin-bottom:12px">
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="ap-hero-top">
                 <span class="ap-eyebrow">运行与风险档位</span>
                 <span class="mono muted" style="font-size:12px">1R ≈ ${fmtUsd(oneR, 0)}</span>
               </div>
-              <div class="ap-seg full" style="margin-bottom:10px">
+              <div class="ap-seg full">
                 <button type="button" id="side-mode-live" class="${isLive ? "active-live" : ""}">币安实盘</button>
                 <button type="button" id="side-mode-shadow" class="${!isLive ? "active-shadow" : ""}">影子模拟</button>
               </div>
@@ -569,6 +569,16 @@ export function createLimitOcoView() {
                 ${presets.map((p) => `
                   <button type="button" class="ap-tier-pill ${cfg.risk_tier === p.id ? "active" : ""}" data-tier="${esc(p.id)}">${esc(p.id)}</button>
                 `).join("")}
+              </div>
+            </div>
+            <div class="ap-kv-rows">
+              <div class="ap-kv">
+                <span class="k">单仓 / 总杠杆上限</span>
+                <span class="v">${fmtNum(cfg.max_pos_lev ?? 1.5, 1)}x / ${fmtNum(cfg.max_total_gross_lev ?? 4.5, 1)}x</span>
+              </div>
+              <div class="ap-kv">
+                <span class="k">复利 / 单币冷却</span>
+                <span class="v">${cfg.compounding !== false ? "开启" : "关闭"} · ${cfg.cooldown_hours ?? 72}h / C ${cfg.c_cooldown_hours ?? 48}h</span>
               </div>
             </div>
             <div class="ap-action-row">
@@ -581,9 +591,12 @@ export function createLimitOcoView() {
           </div>
 
           <div class="ap-bento-card">
-            <div class="ap-hero-top">
-              <span class="ap-eyebrow">市场体制与实时风控</span>
-              <span class="pill ${btcPillCls}">${esc(btc.label || "—")}</span>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="ap-hero-top">
+                <span class="ap-eyebrow">市场体制与实时风控</span>
+                <span class="mono muted" style="font-size:12px">Top-${uni.liquid_count || 80}</span>
+              </div>
+              <div class="pill ${btcPillCls} ap-regime-pill" title="${esc(btc.label || "—")}">${esc(btc.label || "—")}</div>
             </div>
             <div class="ap-kv-rows">
               <div class="ap-kv">
@@ -609,41 +622,43 @@ export function createLimitOcoView() {
             </div>
           </div>
 
-          <div class="ap-bento-card" style="gap:8px">
+          <div class="ap-bento-card" style="gap:10px">
             <div class="ap-hero-top">
               <span class="ap-eyebrow">三策略引擎 V2.6</span>
               <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
                 ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
               </button>
             </div>
-            <div class="ap-sleeve-row">
-              <div class="ap-sleeve-top">
-                <span class="ap-sleeve-name">策略 A · 7d 突破</span>
-                <span class="pill warn">${slvA.open || 0}/${slvA.max || 3} 仓</span>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <div class="ap-sleeve-row">
+                <div class="ap-sleeve-top">
+                  <span class="ap-sleeve-name">策略 A · 7d 突破</span>
+                  <span class="pill warn">${slvA.open || 0}/${slvA.max || 3} 仓</span>
+                </div>
+                <div class="ap-sleeve-meta">
+                  <span>量比 ${Number(cfg.a_vol_mult ?? 1.2).toFixed(1)}x · 阶梯 ${cfg.a_tp1_rr ?? 1.2}/${cfg.a_tp2_rr ?? 1.8}R · ${slvA.trades || 0} 笔</span>
+                  <b class="${signCls(slvA.sum_r)}">${slvA.sum_r >= 0 ? "+" : ""}${fmtNum(slvA.sum_r || 0, 2)}R</b>
+                </div>
               </div>
-              <div class="ap-sleeve-meta">
-                <span>量比 ${Number(cfg.a_vol_mult ?? 1.2).toFixed(2)}x · 阶梯 ${cfg.a_tp1_rr ?? 1.2}R/${cfg.a_tp2_rr ?? 1.8}R (多${cfg.sleeve_a_max_same_side ?? 2}/空${cfg.sleeve_a_max_same_side_short ?? 3}) · ${slvA.trades || 0} 笔</span>
-                <b class="${signCls(slvA.sum_r)}">${slvA.sum_r >= 0 ? "+" : ""}${fmtNum(slvA.sum_r || 0, 2)}R</b>
+              <div class="ap-sleeve-row">
+                <div class="ap-sleeve-top">
+                  <span class="ap-sleeve-name">策略 B · 高胜率急拉空</span>
+                  <span class="pill blue">${slvB.open || 0}/${slvB.max || 2} 仓</span>
+                </div>
+                <div class="ap-sleeve-meta">
+                  <span>4.5ATR/0.4R · 6h守卫${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(0)}% · ${slvB.trades || 0} 笔</span>
+                  <b class="${signCls(slvB.sum_r)}">${slvB.sum_r >= 0 ? "+" : ""}${fmtNum(slvB.sum_r || 0, 2)}R</b>
+                </div>
               </div>
-            </div>
-            <div class="ap-sleeve-row">
-              <div class="ap-sleeve-top">
-                <span class="ap-sleeve-name">策略 B · 高胜率急拉空</span>
-                <span class="pill blue">${slvB.open || 0}/${slvB.max || 2} 仓</span>
-              </div>
-              <div class="ap-sleeve-meta">
-                <span>4.5ATR/0.40R · 正费率 · 6h急拉守卫${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(1)}% · ${slvB.trades || 0} 笔</span>
-                <b class="${signCls(slvB.sum_r)}">${slvB.sum_r >= 0 ? "+" : ""}${fmtNum(slvB.sum_r || 0, 2)}R</b>
-              </div>
-            </div>
-            <div class="ap-sleeve-row">
-              <div class="ap-sleeve-top">
-                <span class="ap-sleeve-name">策略 C · G6 恐慌狙击多</span>
-                <span class="pill pos">${slvC.open || 0}/${slvC.max ?? cfg.sleeve_c_max_pos ?? 3} 仓</span>
-              </div>
-              <div class="ap-sleeve-meta">
-                <span>BTC≤-${Math.round((cfg.btc_crash_guard_pct ?? 0.06) * 100)}% · 挂-${Number(cfg.c_limit_atr ?? 0.75).toFixed(2)}ATR · ${Number(cfg.c_sl_atr ?? 4.0).toFixed(1)}ATR/${Number(cfg.c_tp_rr ?? 0.50).toFixed(2)}R · ${slvC.trades || 0} 笔</span>
-                <b class="${signCls(slvC.sum_r)}">${slvC.sum_r >= 0 ? "+" : ""}${fmtNum(slvC.sum_r || 0, 2)}R</b>
+              <div class="ap-sleeve-row">
+                <div class="ap-sleeve-top">
+                  <span class="ap-sleeve-name">策略 C · G6 恐慌狙击多</span>
+                  <span class="pill pos">${slvC.open || 0}/${slvC.max ?? cfg.sleeve_c_max_pos ?? 3} 仓</span>
+                </div>
+                <div class="ap-sleeve-meta">
+                  <span>BTC≤-${Math.round((cfg.btc_crash_guard_pct ?? 0.06) * 100)}% · ${Number(cfg.c_sl_atr ?? 4.0).toFixed(0)}ATR/${Number(cfg.c_tp_rr ?? 0.50).toFixed(1)}R · ${slvC.trades || 0} 笔</span>
+                  <b class="${signCls(slvC.sum_r)}">${slvC.sum_r >= 0 ? "+" : ""}${fmtNum(slvC.sum_r || 0, 2)}R</b>
+                </div>
               </div>
             </div>
           </div>

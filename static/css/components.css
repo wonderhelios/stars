@@ -214,13 +214,13 @@
 .ap-bento-card {
   background: var(--surface);
   border-radius: var(--radius-xl);
-  padding: 22px 24px;
+  padding: 20px 22px;
   box-shadow: var(--top-highlight), var(--shadow-card);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
 }
 
 .ap-tier-pills {
@@ -249,7 +249,20 @@
 .ap-kv-rows {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
+}
+.ap-regime-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ap-kv {
   display: flex;
@@ -268,9 +281,9 @@
 .ap-sleeve-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border-radius: 14px;
+  gap: 4px;
+  padding: 9px 13px;
+  border-radius: 12px;
   background: var(--surface-2);
 }
 .ap-sleeve-top {
@@ -279,14 +292,24 @@
   justify-content: space-between;
   gap: 8px;
 }
-.ap-sleeve-name { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.ap-sleeve-name { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
 .ap-sleeve-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 11.5px;
   color: var(--ink-2);
   font-family: var(--font-mono);
+}
+.ap-sleeve-meta > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ap-sleeve-meta > b {
+  flex-shrink: 0;
 }
 
 .ap-action-row {
