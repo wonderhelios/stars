@@ -2,7 +2,7 @@
 
 use super::signals::{
     build_btc_regime, build_candidate_radar, compute_indicators, detect_sleeve_a, detect_sleeve_b,
-    SeriesIndicators,
+    detect_sleeve_c, SeriesIndicators,
 };
 use super::{
     Bar1h, ClosedTrade, LimitOcoState, OpenPosition, PendingOrder, SignalOrder,
@@ -155,10 +155,11 @@ impl LimitOcoState {
             self.trades.drain(0..drain);
         }
 
-        if self.config.cooldown_hours > 0 {
+        let cd_h = self.config.cooldown_hours_for(&pos.sleeve);
+        if cd_h > 0 {
             self.cooldowns.insert(
                 format!("{}:{}", pos.sleeve, pos.symbol),
-                ts_ms + self.config.cooldown_hours * HOUR_MS,
+                ts_ms + cd_h * HOUR_MS,
             );
         }
 
@@ -293,7 +294,11 @@ impl LimitOcoState {
             self.avg_r = 0.0;
         }
 
-        for (slv, max_p) in [("A", self.config.sleeve_a_max_pos), ("B", self.config.sleeve_b_max_pos)] {
+        for (slv, max_p) in [
+            ("A", self.config.sleeve_a_max_pos),
+            ("B", self.config.sleeve_b_max_pos),
+            ("C", self.config.sleeve_c_max_pos),
+        ] {
             let mut trades_n = 0usize;
             let mut wins_n = 0usize;
             let mut ws = 0.0;
@@ -387,13 +392,26 @@ impl LimitOcoState {
     }
 
     pub(super) fn pending_runaway_px(&self, pend: &PendingOrder) -> (f64, f64) {
-        let frac = if pend.sleeve == "B" && self.config.b_pend_runaway_frac > 0.0 {
-            self.config.b_pend_runaway_frac.clamp(0.10, 1.0)
+        if pend.sleeve == "B" && self.config.b_pend_runaway_frac > 0.0 {
+            let frac = self.config.b_pend_runaway_frac.clamp(0.10, 1.0);
+            let px = pend.limit_px + frac * (pend.tp_px - pend.limit_px);
+            (px, frac)
+        } else if pend.sleeve == "C" && self.config.c_pend_runaway_frac > 0.0 {
+            let frac = self.config.c_pend_runaway_frac.clamp(0.10, 1.0);
+            let anchor = if pend.signal_close > 0.0 {
+                pend.signal_close
+            } else {
+                pend.limit_px
+            };
+            let px = if pend.tp_px > anchor {
+                anchor + frac * (pend.tp_px - anchor)
+            } else {
+                pend.tp_px
+            };
+            (px, frac)
         } else {
-            1.0
-        };
-        let px = pend.limit_px + frac * (pend.tp_px - pend.limit_px);
-        (px, frac)
+            (pend.tp_px, 1.0)
+        }
     }
 
     #[cfg(test)]
@@ -565,11 +583,7 @@ impl LimitOcoState {
                     .values()
                     .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
                     .count();
-                let slv_max = if pend.sleeve == "A" {
-                    self.config.sleeve_a_max_pos
-                } else {
-                    self.config.sleeve_b_max_pos
-                };
+                let slv_max = self.config.max_pos_for(&pend.sleeve);
                 let slv_ss_max = self.config.max_same_side_for(&pend.sleeve, pend.side);
                 if self.daily_breaker_active
                     || self.positions.len() >= self.config.max_total_positions
@@ -838,6 +852,46 @@ impl LimitOcoState {
                     }
                 }
             }
+
+            // Sleeve C (V2.6 G6 Panic Cascade Reversal Long)
+            if self.config.enabled_c
+                && self.positions.values().filter(|p| p.sleeve == "C").count() < self.config.sleeve_c_max_pos
+            {
+                let mut cands = Vec::new();
+                for sym in &top_liquid {
+                    if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                        continue;
+                    }
+                    if self.cooldowns.get(&format!("C:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                        continue;
+                    }
+                    if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                        let (sig, tag) = detect_sleeve_c(sym, s_bars, ind, *idx, &btc_ctx, &self.config);
+                        match tag {
+                            "c_rsi_blocked" => { self.funnel.c_raw_panic += 1; self.funnel.c_rsi_blocked += 1; }
+                            "c_fund_blocked" => { self.funnel.c_raw_panic += 1; self.funnel.c_fund_blocked += 1; }
+                            "c_sl_rejected" => { self.funnel.c_raw_panic += 1; self.funnel.c_sl_rejected += 1; }
+                            "ok" => { self.funnel.c_raw_panic += 1; }
+                            _ => {}
+                        }
+                        if let Some(s) = sig {
+                            cands.push(s);
+                        }
+                    }
+                }
+                cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
+                for sig in cands {
+                    if self.pending.values().filter(|p| p.sleeve == "C").count() >= self.config.sleeve_c_max_pos * 2 {
+                        break;
+                    }
+                    if !self.pending.contains_key(&sig.symbol) {
+                        let lm = live_marks.and_then(|m| m.get(&sig.symbol).copied());
+                        if self.place_pending(sig, bar_close_ms, lm) {
+                            self.funnel.c_placed += 1;
+                        }
+                    }
+                }
+            }
         }
 
         self.last_bar_ms = bar_ts;
@@ -922,6 +976,7 @@ impl LimitOcoState {
                 exchange_order_id: None,
                 client_order_id: None,
                 order_qty: 0.0,
+                signal_close: sig.signal_close,
             },
         );
         true
@@ -1079,6 +1134,39 @@ impl LimitOcoState {
             out.extend(cands.into_iter().take(self.config.sleeve_b_max_pos * 2));
         }
 
+        // Sleeve C (V2.6 G6 Panic Cascade Reversal Long)
+        if self.config.enabled_c
+            && self.positions.values().filter(|p| p.sleeve == "C").count() < self.config.sleeve_c_max_pos
+        {
+            let mut cands = Vec::new();
+            for sym in &top_liquid {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                    continue;
+                }
+                if out.iter().any(|x| x.symbol == *sym) {
+                    continue;
+                }
+                if self.cooldowns.get(&format!("C:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                    continue;
+                }
+                if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                    let (sig, tag) = detect_sleeve_c(sym, s_bars, ind, *idx, &btc_ctx, &self.config);
+                    match tag {
+                        "c_rsi_blocked" => { self.funnel.c_raw_panic += 1; self.funnel.c_rsi_blocked += 1; }
+                        "c_fund_blocked" => { self.funnel.c_raw_panic += 1; self.funnel.c_fund_blocked += 1; }
+                        "c_sl_rejected" => { self.funnel.c_raw_panic += 1; self.funnel.c_sl_rejected += 1; }
+                        "ok" => { self.funnel.c_raw_panic += 1; }
+                        _ => {}
+                    }
+                    if let Some(s) = sig {
+                        cands.push(s);
+                    }
+                }
+            }
+            cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
+            out.extend(cands.into_iter().take(self.config.sleeve_c_max_pos * 2));
+        }
+
         out
     }
 
@@ -1172,11 +1260,7 @@ impl LimitOcoState {
                     .values()
                     .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
                     .count();
-                let slv_max = if pend.sleeve == "A" {
-                    self.config.sleeve_a_max_pos
-                } else {
-                    self.config.sleeve_b_max_pos
-                };
+                let slv_max = self.config.max_pos_for(&pend.sleeve);
                 let slv_ss_max = self.config.max_same_side_for(&pend.sleeve, pend.side);
                 if self.daily_breaker_active
                     || self.positions.len() >= self.config.max_total_positions

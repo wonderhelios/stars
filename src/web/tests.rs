@@ -124,6 +124,12 @@ mod web_tests {
                             "a_tp1_rr": 1.2,
                             "a_tp2_rr": 1.8,
                             "sleeve_b_max_pos": 3,
+                            "sleeve_c_max_pos": 3,
+                            "c_coin_drop24_pct": 0.10,
+                            "c_rsi2_max": 10.0,
+                            "c_limit_atr": 0.75,
+                            "c_tp_rr": 0.50,
+                            "enabled_c": true,
                             "max_total_positions": 6
                         })
                         .to_string(),
@@ -146,6 +152,12 @@ mod web_tests {
         assert_eq!(sv["config"]["b_inv_sl_ref"], 0.09);
         assert_eq!(sv["config"]["b_btc_surge_guard_pct"], 0.02);
         assert_eq!(sv["config"]["b_pend_runaway_frac"], 0.6);
+        assert_eq!(sv["config"]["enabled_c"], true);
+        assert_eq!(sv["config"]["sleeve_c_max_pos"], 3);
+        assert_eq!(sv["config"]["c_coin_drop24_pct"], 0.1);
+        assert_eq!(sv["config"]["c_rsi2_max"], 10.0);
+        assert_eq!(sv["config"]["c_limit_atr"], 0.75);
+        assert_eq!(sv["config"]["c_tp_rr"], 0.5);
 
         let flat = app
             .clone()

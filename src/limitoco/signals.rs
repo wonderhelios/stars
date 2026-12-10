@@ -252,7 +252,13 @@ pub(crate) fn build_btc_regime(
     } else if bull_ok {
         "多头趋势 (A多允许)".into()
     } else if short_ok && crash_guard_active {
-        format!("暴跌防追空 (BTC24h {:+.1}% · A空暂停)", ret24h * 100.0)
+        if cfg.enabled_c {
+            format!("暴跌防追空 (BTC24h {:+.1}% · A空停/C多激活)", ret24h * 100.0)
+        } else {
+            format!("暴跌防追空 (BTC24h {:+.1}% · A空暂停)", ret24h * 100.0)
+        }
+    } else if crash_guard_active && cfg.enabled_c {
+        format!("暴跌防追空 (BTC24h {:+.1}% · C多激活)", ret24h * 100.0)
     } else if short_ok && b_surge_guard_active {
         format!("空头反弹 (A空活跃 · B避险 6h{:+.1}%)", ret6h * 100.0)
     } else if short_ok {
@@ -480,6 +486,95 @@ pub fn detect_sleeve_b(
     )
 }
 
+/// Sleeve C (V2.6): G6 Panic Cascade Reversal Sniper (Long).
+/// Turns the defensive G6 BTC panic gate (`BTC 24h <= -6%`, when Sleeve A shorts are paused)
+/// into an offensive passive limit-buy sniper on deeply oversold, crowded-short liquid coins.
+pub fn detect_sleeve_c(
+    symbol: &str,
+    bars: &[Bar1h],
+    ind: &SeriesIndicators,
+    idx: usize,
+    btc: &BtcRegime,
+    cfg: &LimitOcoConfig,
+) -> (Option<SignalOrder>, &'static str) {
+    if idx < 340 || idx >= bars.len() {
+        return (None, "warmup");
+    }
+    if ind.split_block[idx] {
+        return (None, "split_block");
+    }
+    let btc_thresh = if cfg.btc_crash_guard_pct > 0.0 {
+        cfg.btc_crash_guard_pct
+    } else {
+        0.06
+    };
+    if btc.ret24h > -btc_thresh {
+        return (None, "c_no_btc_panic");
+    }
+    let atr = ind.atr24[idx];
+    let cl = bars[idx].close;
+    let c24 = bars[idx - 24].close;
+    if atr <= 0.0 || cl <= 0.0 || c24 <= 1e-12 {
+        return (None, "invalid_bar");
+    }
+    let ret24 = cl / c24 - 1.0;
+    if ret24 > -cfg.c_coin_drop24_pct {
+        return (None, "no_drop");
+    }
+    let rsi2 = ind.rsi2_d[idx];
+    if cfg.c_rsi2_max < 99.9 && rsi2 > cfg.c_rsi2_max {
+        return (None, "c_rsi_blocked");
+    }
+    let fr = ind.last_funding[idx];
+    if fr > 0.0 {
+        return (None, "c_fund_blocked");
+    }
+    let lim = cl - cfg.c_limit_atr * atr;
+    if lim <= 0.0 || lim >= cl * 0.9998 {
+        return (None, "c_passive_rejected");
+    }
+    let r = cfg.c_sl_atr * atr;
+    let sl = lim - r;
+    let tp = lim + cfg.c_tp_rr * r;
+    if sl <= 0.0 {
+        return (None, "c_sl_rejected");
+    }
+    let sl_pct = r / lim;
+    if sl_pct < cfg.min_sl_pct || sl_pct > cfg.c_max_sl_pct {
+        return (None, "c_sl_rejected");
+    }
+    let tp_pct = (tp - lim).abs() / lim;
+    (
+        Some(SignalOrder {
+            sleeve: "C".into(),
+            symbol: symbol.into(),
+            side: 1,
+            limit_px: lim,
+            sl_px: sl,
+            tp_px: tp,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            expire_bars: 12,
+            max_hold_bars: 72,
+            score: ret24.abs(),
+            sl_pct,
+            tp_pct,
+            signal_close: cl,
+            atr24: atr,
+            funding_rate: fr,
+            reason: format!(
+                "G6恐慌狙击多 · 24h{:+.1}% · 费率{:+.2}bp · 日RSI2={:.0} ({:.1}ATR/{:.2}R)",
+                ret24 * 100.0,
+                fr * 10_000.0,
+                rsi2,
+                cfg.c_sl_atr,
+                cfg.c_tp_rr
+            ),
+        }),
+        "ok",
+    )
+}
+
 /// Build the Top-N candidate radar snapshot for both Sleeve A (within 3% of 7d breakout)
 /// and Sleeve B (bear bounce `>= +3%` over 72h approaching `+6%` & `RSI2 >= cfg.b_rsi2_min`).
 /// Returns `(rows, ready_count, near_count)`.
@@ -666,6 +761,53 @@ pub(crate) fn build_candidate_radar(
                         trigger_px: base_cl * 1.06,
                         gap_pct: (gap_pct * 100.0).round() / 100.0,
                         metric_label: format!("72h {:+.1}% · RSI2 {:.0}/{}", ret72 * 100.0, rsi2, rsi2_lbl),
+                        funding_bp: fr_bp,
+                        status: status.into(),
+                        blocker,
+                    });
+                }
+            }
+        }
+
+        // 3. Sleeve C (G6 panic cascade reversal long: BTC 24h <= -3% watching coins dropping >= 7%)
+        if cfg.enabled_c && (btc.crash_guard_active || btc.ret24h <= -0.03) {
+            let c24 = bars[i - 24].close;
+            if c24 > 1e-12 {
+                let ret24 = cl / c24 - 1.0;
+                let watch_drop = (cfg.c_coin_drop24_pct * 0.70).max(0.06);
+                if ret24 <= -watch_drop {
+                    let gap_pct = ((ret24 + cfg.c_coin_drop24_pct) * 100.0).max(0.0);
+                    let rsi2 = ind.rsi2_d[i];
+                    let c_cd = cooldowns.get(&format!("C:{sym}")).copied().unwrap_or(0) > bar_close_ms;
+                    let lim = cl - cfg.c_limit_atr * atr;
+                    let sl_pct = if lim > 0.0 { (cfg.c_sl_atr * atr) / lim } else { 99.0 };
+                    let sl_ok = lim > 0.0 && lim - cfg.c_sl_atr * atr > 0.0 && sl_pct >= cfg.min_sl_pct && sl_pct <= cfg.c_max_sl_pct;
+                    let btc_thresh = if cfg.btc_crash_guard_pct > 0.0 { cfg.btc_crash_guard_pct } else { 0.06 };
+                    let btc_panic = btc.ret24h <= -btc_thresh;
+                    let (status, blocker) = if c_cd {
+                        ("blocked", "冷却中".to_string())
+                    } else if !btc_panic {
+                        ("near", format!("BTC24h待达-{:.0}%", btc_thresh * 100.0))
+                    } else if fr > 0.0 {
+                        ("blocked", "正费率拦".to_string())
+                    } else if !sl_ok {
+                        ("blocked", "SL超限".to_string())
+                    } else if ret24 > -cfg.c_coin_drop24_pct {
+                        ("near", format!("24h待达-{:.0}%", cfg.c_coin_drop24_pct * 100.0))
+                    } else if cfg.c_rsi2_max < 99.9 && rsi2 > cfg.c_rsi2_max {
+                        let st = if rsi2 <= cfg.c_rsi2_max + 10.0 { "near" } else { "blocked" };
+                        (st, format!("RSI2 {:.0}/{:.0}", rsi2, cfg.c_rsi2_max))
+                    } else {
+                        ("ready", "已达标".to_string())
+                    };
+                    rows.push(CandidateRadarRow {
+                        sleeve: "C".into(),
+                        symbol: sym.clone(),
+                        side: 1,
+                        price: cl,
+                        trigger_px: c24 * (1.0 - cfg.c_coin_drop24_pct),
+                        gap_pct: (gap_pct * 100.0).round() / 100.0,
+                        metric_label: format!("24h {:+.1}% · RSI2 {:.0}/{:.0}", ret24 * 100.0, rsi2, cfg.c_rsi2_max),
                         funding_bp: fr_bp,
                         status: status.into(),
                         blocker,

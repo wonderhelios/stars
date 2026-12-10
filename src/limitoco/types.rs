@@ -95,6 +95,15 @@ fn d_a_tp2_rr() -> f64 { 1.8 }
 fn d_a_tp1_frac() -> f64 { 0.50 }
 fn d_b_max_pos() -> usize { 2 }
 fn d_b_max_ss() -> usize { 2 }
+fn d_c_max_pos() -> usize { 3 }
+fn d_c_coin_drop24() -> f64 { 0.10 }
+fn d_c_rsi2_max() -> f64 { 10.0 }
+fn d_c_limit_atr() -> f64 { 0.75 }
+fn d_c_sl_atr() -> f64 { 4.0 }
+fn d_c_tp_rr() -> f64 { 0.50 }
+fn d_c_max_sl() -> f64 { 0.22 }
+fn d_c_pend_runaway_frac() -> f64 { 0.60 }
+fn d_c_cooldown() -> i64 { 48 }
 fn d_min_sl() -> f64 { 0.005 }
 fn d_max_sl() -> f64 { 0.14 }
 fn d_b_max_sl() -> f64 { 0.20 }
@@ -158,6 +167,33 @@ pub struct LimitOcoConfig {
     pub sleeve_b_max_pos: usize,
     #[serde(default = "d_b_max_ss")]
     pub sleeve_b_max_same_side: usize,
+    /// 策略 C（V2.6 G6 恐慌瀑布狙击多）最大并发槽位（默认 3）。
+    #[serde(default = "d_c_max_pos")]
+    pub sleeve_c_max_pos: usize,
+    /// 策略 C 个币 24h 最小跌幅阈值（默认 0.10 即 <= -10%）。
+    #[serde(default = "d_c_coin_drop24")]
+    pub c_coin_drop24_pct: f64,
+    /// 策略 C 因果日线 RSI(2) 上限（默认 10.0；设为 100 关闭 RSI 过滤）。
+    #[serde(default = "d_c_rsi2_max")]
+    pub c_rsi2_max: f64,
+    /// 策略 C 被动限价挂买距离（默认 0.75 ATR，挂在信号收盘价下方）。
+    #[serde(default = "d_c_limit_atr")]
+    pub c_limit_atr: f64,
+    /// 策略 C 宽止损倍数（默认 4.0 ATR）。
+    #[serde(default = "d_c_sl_atr")]
+    pub c_sl_atr: f64,
+    /// 策略 C 止盈 R 倍数（默认 0.50R，对应恐慌期约 +5.6% 反弹）。
+    #[serde(default = "d_c_tp_rr")]
+    pub c_tp_rr: f64,
+    /// 策略 C 专属最大止损比例上限（默认 22%）。
+    #[serde(default = "d_c_max_sl")]
+    pub c_max_sl_pct: f64,
+    /// 策略 C 挂单跑飞撤单比例（从信号收盘价向 TP 反弹比例，默认 0.60）。
+    #[serde(default = "d_c_pend_runaway_frac")]
+    pub c_pend_runaway_frac: f64,
+    /// 策略 C 单币平仓冷却小时数（默认 48h）。
+    #[serde(default = "d_c_cooldown")]
+    pub c_cooldown_hours: i64,
     #[serde(default = "d_min_sl")]
     pub min_sl_pct: f64,
     #[serde(default = "d_max_sl")]
@@ -199,6 +235,8 @@ pub struct LimitOcoConfig {
     pub enabled_a: bool,
     #[serde(default = "d_true")]
     pub enabled_b: bool,
+    #[serde(default = "d_true")]
+    pub enabled_c: bool,
     #[serde(default = "d_entry_pen")]
     pub entry_pen: f64,
     #[serde(default = "d_tp_pen")]
@@ -233,6 +271,15 @@ impl Default for LimitOcoConfig {
             a_tp1_frac: d_a_tp1_frac(),
             sleeve_b_max_pos: d_b_max_pos(),
             sleeve_b_max_same_side: d_b_max_ss(),
+            sleeve_c_max_pos: d_c_max_pos(),
+            c_coin_drop24_pct: d_c_coin_drop24(),
+            c_rsi2_max: d_c_rsi2_max(),
+            c_limit_atr: d_c_limit_atr(),
+            c_sl_atr: d_c_sl_atr(),
+            c_tp_rr: d_c_tp_rr(),
+            c_max_sl_pct: d_c_max_sl(),
+            c_pend_runaway_frac: d_c_pend_runaway_frac(),
+            c_cooldown_hours: d_c_cooldown(),
             min_sl_pct: d_min_sl(),
             max_sl_pct: d_max_sl(),
             b_max_sl_pct: d_b_max_sl(),
@@ -250,6 +297,7 @@ impl Default for LimitOcoConfig {
             split_block_hours: d_split_hours(),
             enabled_a: true,
             enabled_b: true,
+            enabled_c: true,
             entry_pen: d_entry_pen(),
             tp_pen: d_tp_pen(),
             maker_fee: d_maker_fee(),
@@ -261,23 +309,41 @@ impl Default for LimitOcoConfig {
 }
 
 impl LimitOcoConfig {
-    pub fn max_sl_pct_for(&self, sleeve: &str) -> f64 {
-        if sleeve == "B" {
-            self.b_max_sl_pct
+    pub fn max_pos_for(&self, sleeve: &str) -> usize {
+        match sleeve {
+            "A" => self.sleeve_a_max_pos,
+            "C" => self.sleeve_c_max_pos,
+            _ => self.sleeve_b_max_pos,
+        }
+    }
+
+    pub fn cooldown_hours_for(&self, sleeve: &str) -> i64 {
+        if sleeve == "C" {
+            self.c_cooldown_hours
         } else {
-            self.max_sl_pct
+            self.cooldown_hours
+        }
+    }
+
+    pub fn max_sl_pct_for(&self, sleeve: &str) -> f64 {
+        match sleeve {
+            "B" => self.b_max_sl_pct,
+            "C" => self.c_max_sl_pct,
+            _ => self.max_sl_pct,
         }
     }
 
     pub fn max_same_side_for(&self, sleeve: &str, side: i8) -> usize {
-        if sleeve == "A" {
-            if side == -1 {
-                self.sleeve_a_max_same_side_short
-            } else {
-                self.sleeve_a_max_same_side
+        match sleeve {
+            "A" => {
+                if side == -1 {
+                    self.sleeve_a_max_same_side_short
+                } else {
+                    self.sleeve_a_max_same_side
+                }
             }
-        } else {
-            self.sleeve_b_max_same_side
+            "C" => self.sleeve_c_max_pos,
+            _ => self.sleeve_b_max_same_side,
         }
     }
 
@@ -347,6 +413,36 @@ impl LimitOcoConfig {
         self.a_tp1_frac = self.a_tp1_frac.clamp(0.10, 1.0);
         self.sleeve_b_max_pos = self.sleeve_b_max_pos.clamp(1, 8);
         self.sleeve_b_max_same_side = self.sleeve_b_max_same_side.clamp(1, 6);
+        self.sleeve_c_max_pos = self.sleeve_c_max_pos.clamp(1, 6);
+        if !self.c_coin_drop24_pct.is_finite() || self.c_coin_drop24_pct <= 0.0 {
+            self.c_coin_drop24_pct = d_c_coin_drop24();
+        }
+        self.c_coin_drop24_pct = self.c_coin_drop24_pct.clamp(0.03, 0.40);
+        if !self.c_rsi2_max.is_finite() || self.c_rsi2_max <= 0.0 {
+            self.c_rsi2_max = d_c_rsi2_max();
+        }
+        self.c_rsi2_max = self.c_rsi2_max.clamp(1.0, 100.0);
+        if !self.c_limit_atr.is_finite() || self.c_limit_atr <= 0.0 {
+            self.c_limit_atr = d_c_limit_atr();
+        }
+        self.c_limit_atr = self.c_limit_atr.clamp(0.10, 2.50);
+        if !self.c_sl_atr.is_finite() || self.c_sl_atr <= 0.0 {
+            self.c_sl_atr = d_c_sl_atr();
+        }
+        self.c_sl_atr = self.c_sl_atr.clamp(2.0, 8.0);
+        if !self.c_tp_rr.is_finite() || self.c_tp_rr <= 0.0 {
+            self.c_tp_rr = d_c_tp_rr();
+        }
+        self.c_tp_rr = self.c_tp_rr.clamp(0.25, 3.0);
+        if !self.c_max_sl_pct.is_finite() || self.c_max_sl_pct <= 0.0 {
+            self.c_max_sl_pct = d_c_max_sl();
+        }
+        self.c_max_sl_pct = self.c_max_sl_pct.clamp(0.06, 0.35);
+        if !self.c_pend_runaway_frac.is_finite() || self.c_pend_runaway_frac <= 0.0 {
+            self.c_pend_runaway_frac = d_c_pend_runaway_frac();
+        }
+        self.c_pend_runaway_frac = self.c_pend_runaway_frac.clamp(0.10, 1.0);
+        self.c_cooldown_hours = self.c_cooldown_hours.clamp(0, 240);
         self.min_sl_pct = self.min_sl_pct.clamp(0.002, 0.05);
         self.max_sl_pct = self.max_sl_pct.clamp(0.04, 0.25);
         if !self.b_max_sl_pct.is_finite() || self.b_max_sl_pct <= 0.0 {
@@ -608,6 +704,9 @@ pub struct PendingOrder {
     pub client_order_id: Option<String>,
     #[serde(default)]
     pub order_qty: f64,
+    /// 信号触发时的已收盘 K 线价格（供策略 C 以信号收盘价而非深挂单价锚定跑飞撤单阈值）。
+    #[serde(default)]
+    pub signal_close: f64,
 }
 
 impl PendingOrder {
@@ -678,6 +777,16 @@ pub struct SignalFunnel {
     pub b_fund_blocked: u64,
     pub b_sl_rejected: u64,
     pub b_placed: u64,
+    #[serde(default)]
+    pub c_raw_panic: u64,
+    #[serde(default)]
+    pub c_rsi_blocked: u64,
+    #[serde(default)]
+    pub c_fund_blocked: u64,
+    #[serde(default)]
+    pub c_sl_rejected: u64,
+    #[serde(default)]
+    pub c_placed: u64,
     pub filled: u64,
     pub expired: u64,
     pub runaway: u64,
@@ -799,6 +908,10 @@ impl LimitOcoState {
             "B".into(),
             SleeveStat { max: cfg.sleeve_b_max_pos, ..Default::default() },
         );
+        sleeve_stats.insert(
+            "C".into(),
+            SleeveStat { max: cfg.sleeve_c_max_pos, ..Default::default() },
+        );
         let mut st = Self {
             strategy: STRATEGY_ID.into(),
             version: ENGINE_VERSION.into(),
@@ -862,7 +975,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V2.5 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
+                "初始化 Limit-OCO V2.6 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R)",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,
@@ -895,6 +1008,13 @@ impl LimitOcoState {
                 st.strategy = STRATEGY_ID.into();
                 st.version = ENGINE_VERSION.into();
                 st.tier_presets = tier_presets();
+                st.sleeve_stats
+                    .entry("C".into())
+                    .or_insert_with(|| SleeveStat {
+                        max: st.config.sleeve_c_max_pos,
+                        ..Default::default()
+                    })
+                    .max = st.config.sleeve_c_max_pos;
                 st.refresh_credential_status();
                 return st;
             }
@@ -931,6 +1051,13 @@ impl LimitOcoState {
         if let Some(b) = self.sleeve_stats.get_mut("B") {
             b.max = self.config.sleeve_b_max_pos;
         }
+        self.sleeve_stats
+            .entry("C".into())
+            .or_insert_with(|| SleeveStat {
+                max: self.config.sleeve_c_max_pos,
+                ..Default::default()
+            })
+            .max = self.config.sleeve_c_max_pos;
         self.last_update = ts;
     }
 

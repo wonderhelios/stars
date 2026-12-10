@@ -259,6 +259,7 @@ mod tests {
                 exchange_order_id: None,
                 client_order_id: None,
                 order_qty: 0.0,
+                signal_close: 0.0,
             },
         );
 
@@ -710,6 +711,7 @@ mod tests {
             exchange_order_id: Some(10),
             client_order_id: Some("cid".into()),
             order_qty: 1.0,
+            signal_close: 0.0,
         };
 
         // Sleeve B max=2, open=1 -> free=1 -> free_2x allows 2 racing pending orders
@@ -1202,6 +1204,7 @@ mod tests {
             exchange_order_id: Some(10),
             client_order_id: Some("cid".into()),
             order_qty: 1.0,
+            signal_close: 0.0,
         };
 
         // 2 open A shorts -> STILL 1 short slot free (short cap=3) -> free_2x allows 2 racing shorts!
@@ -1317,6 +1320,7 @@ mod tests {
                 exchange_order_id: None,
                 client_order_id: None,
                 order_qty: 0.0,
+                signal_close: 0.0,
             },
         );
         let mut ac = HashMap::new();
@@ -1389,6 +1393,7 @@ mod tests {
                 exchange_order_id: None,
                 client_order_id: None,
                 order_qty: 0.0,
+                signal_close: 0.0,
             },
         );
         bm.insert("ETHUSDT".into(), eth_bars.clone());
@@ -1436,6 +1441,7 @@ mod tests {
                 exchange_order_id: None,
                 client_order_id: None,
                 order_qty: 0.0,
+                signal_close: 0.0,
             },
         );
         eth_bars[352] = Bar1h { open_time_ms: b352_ts, open: 99.2, high: 106.0, low: 90.0, close: 92.0, volume: 1000.0, quote_volume: 100_000.0 };
@@ -1781,6 +1787,7 @@ mod tests {
                 exchange_order_id: None,
                 client_order_id: None,
                 order_qty: 0.0,
+                signal_close: 0.0,
             },
         );
         let mut marks = HashMap::new();
@@ -1801,5 +1808,127 @@ mod tests {
         assert!((legacy.a_vol_mult - 1.20).abs() < 1e-12);
         assert!((legacy.b_rsi2_min - 87.5).abs() < 1e-12);
         assert!((legacy.b_inv_sl_ref - 0.09).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sleeve_c_v26_g6_panic_sniper_gates_runaway_and_legacy_upgrade() {
+        let cfg = LimitOcoConfig::default();
+        assert!(cfg.enabled_c);
+        assert_eq!(cfg.sleeve_c_max_pos, 3);
+        assert!((cfg.c_coin_drop24_pct - 0.10).abs() < 1e-12);
+        assert!((cfg.c_rsi2_max - 10.0).abs() < 1e-12);
+        assert!((cfg.c_limit_atr - 0.75).abs() < 1e-12);
+        assert!((cfg.c_sl_atr - 4.0).abs() < 1e-12);
+        assert!((cfg.c_tp_rr - 0.50).abs() < 1e-12);
+        assert!((cfg.c_max_sl_pct - 0.22).abs() < 1e-12);
+        assert_eq!(cfg.cooldown_hours_for("C"), 48);
+        assert_eq!(cfg.cooldown_hours_for("A"), 72);
+
+        // Build 360 bars where last 24h drops -14% smoothly (no >=35% single-bar split jump)
+        let t0 = 1_750_000_000_000i64;
+        let mut bars = Vec::new();
+        for i in 0..360usize {
+            let px = if i < 336 {
+                100.0
+            } else {
+                let step = (i - 335) as f64 / 24.0;
+                100.0 * (1.0 - 0.14 * step)
+            };
+            bars.push(Bar1h {
+                open_time_ms: t0 + (i as i64) * HOUR_MS,
+                open: px * 1.005,
+                high: px * 1.015,
+                low: px * 0.985,
+                close: px,
+                volume: 1_000_000.0,
+                quote_volume: 1_000_000.0 * px,
+            });
+        }
+        let idx = bars.len() - 1;
+        let neg_fev = vec![(bars[idx].open_time_ms + HOUR_MS - 1000, -0.0002)];
+        let pos_fev = vec![(bars[idx].open_time_ms + HOUR_MS - 1000, 0.0002)];
+        let mut ind_neg = compute_indicators(&bars, &neg_fev, cfg.split_jump_pct, cfg.split_block_hours);
+        let ind_pos = compute_indicators(&bars, &pos_fev, cfg.split_jump_pct, cfg.split_block_hours);
+
+        let btc_calm = BtcRegime {
+            bar_ts: bars[idx].open_time_ms,
+            price: 60_000.0,
+            ema168: 62_000.0,
+            ema336: 64_000.0,
+            bull_ok: false,
+            short_ok: true,
+            ret6h: -0.01,
+            ret24h: -0.02,
+            crash_guard_active: false,
+            b_surge_guard_active: false,
+            funding_rate: 0.0,
+            label: "空头".into(),
+        };
+        let btc_panic = BtcRegime {
+            ret24h: -0.075,
+            crash_guard_active: true,
+            ..btc_calm.clone()
+        };
+
+        // 1) Calm BTC blocks Sleeve C
+        let (s0, tag0) = detect_sleeve_c("SOLUSDT", &bars, &ind_neg, idx, &btc_calm, &cfg);
+        assert!(s0.is_none());
+        assert_eq!(tag0, "c_no_btc_panic");
+
+        // 2) Positive funding blocks Sleeve C
+        let (s1, tag1) = detect_sleeve_c("SOLUSDT", &bars, &ind_pos, idx, &btc_panic, &cfg);
+        assert!(s1.is_none());
+        assert_eq!(tag1, "c_fund_blocked");
+
+        // 3) High RSI2 blocks Sleeve C
+        ind_neg.rsi2_d[idx] = 25.0;
+        let (s2, tag2) = detect_sleeve_c("SOLUSDT", &bars, &ind_neg, idx, &btc_panic, &cfg);
+        assert!(s2.is_none());
+        assert_eq!(tag2, "c_rsi_blocked");
+
+        // 4) All gates satisfied -> fires valid passive GTX Long order
+        ind_neg.rsi2_d[idx] = 5.0;
+        let (s_ok, tag_ok) = detect_sleeve_c("SOLUSDT", &bars, &ind_neg, idx, &btc_panic, &cfg);
+        assert_eq!(tag_ok, "ok");
+        let sig = s_ok.expect("Sleeve C should fire during G6 panic");
+        assert_eq!(sig.sleeve, "C");
+        assert_eq!(sig.side, 1);
+        assert_eq!(sig.max_hold_bars, 72);
+        assert!(sig.limit_px < sig.signal_close);
+        assert!(sig.sl_px < sig.limit_px && sig.tp_px > sig.signal_close);
+
+        // 5) Sleeve C runaway threshold anchors at signal_close (NOT deep limit_px),
+        //    so bar-1 price hovering at signal_close never triggers premature runaway cancel.
+        let mut st = LimitOcoState::new_with_config(cfg.clone(), t0);
+        assert!(st.place_pending(sig.clone(), t0, None));
+        let pend = st.pending.get("SOLUSDT").unwrap();
+        let (runaway_px, frac) = st.pending_runaway_px(pend);
+        assert!((frac - 0.60).abs() < 1e-9);
+        assert!(
+            runaway_px > sig.signal_close && runaway_px < sig.tp_px,
+            "Sleeve C runaway_px={runaway_px} must sit strictly between signal_close={} and tp_px={}",
+            sig.signal_close,
+            sig.tp_px
+        );
+
+        // 6) Live pending queue honors Sleeve C max_pos = 3
+        assert!(super::live_exec::plan_live_pending_slot(&st, "C", 1, 0.20).is_ok());
+
+        // 7) Legacy V2.5 JSON state (no C fields, no C in sleeve_stats) loads seamlessly with V2.6 defaults
+        let legacy_cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live","a_vol_mult":1.2,"b_rsi2_min":87.5}"#).unwrap();
+        assert!(legacy_cfg.enabled_c);
+        assert_eq!(legacy_cfg.sleeve_c_max_pos, 3);
+        assert!((legacy_cfg.c_limit_atr - 0.75).abs() < 1e-12);
+        assert!((legacy_cfg.c_tp_rr - 0.50).abs() < 1e-12);
+        let dir = std::env::temp_dir().join(format!("stars_v26_upgrade_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("legacy_v25.json");
+        let mut v25_state = LimitOcoState::new_with_config(cfg, t0);
+        v25_state.sleeve_stats.remove("C");
+        v25_state.save(&path).unwrap();
+        let loaded = LimitOcoState::load(&path);
+        assert!(loaded.sleeve_stats.contains_key("C"));
+        assert_eq!(loaded.sleeve_stats["C"].max, 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -76,6 +76,15 @@ pub(super) struct LimitOcoConfigBody {
     a_tp1_frac: Option<f64>,
     sleeve_b_max_pos: Option<usize>,
     sleeve_b_max_same_side: Option<usize>,
+    sleeve_c_max_pos: Option<usize>,
+    c_coin_drop24_pct: Option<f64>,
+    c_rsi2_max: Option<f64>,
+    c_limit_atr: Option<f64>,
+    c_sl_atr: Option<f64>,
+    c_tp_rr: Option<f64>,
+    c_max_sl_pct: Option<f64>,
+    c_pend_runaway_frac: Option<f64>,
+    c_cooldown_hours: Option<i64>,
     max_sl_pct: Option<f64>,
     b_max_sl_pct: Option<f64>,
     cooldown_hours: Option<i64>,
@@ -90,6 +99,7 @@ pub(super) struct LimitOcoConfigBody {
     min_daily_vol_usd: Option<f64>,
     enabled_a: Option<bool>,
     enabled_b: Option<bool>,
+    enabled_c: Option<bool>,
     proxy_url: Option<String>,
 }
 
@@ -138,6 +148,15 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.a_tp1_frac { cfg.a_tp1_frac = v; }
     if let Some(v) = body.sleeve_b_max_pos { cfg.sleeve_b_max_pos = v; }
     if let Some(v) = body.sleeve_b_max_same_side { cfg.sleeve_b_max_same_side = v; }
+    if let Some(v) = body.sleeve_c_max_pos { cfg.sleeve_c_max_pos = v; }
+    if let Some(v) = body.c_coin_drop24_pct { cfg.c_coin_drop24_pct = v; }
+    if let Some(v) = body.c_rsi2_max { cfg.c_rsi2_max = v; }
+    if let Some(v) = body.c_limit_atr { cfg.c_limit_atr = v; }
+    if let Some(v) = body.c_sl_atr { cfg.c_sl_atr = v; }
+    if let Some(v) = body.c_tp_rr { cfg.c_tp_rr = v; }
+    if let Some(v) = body.c_max_sl_pct { cfg.c_max_sl_pct = v; }
+    if let Some(v) = body.c_pend_runaway_frac { cfg.c_pend_runaway_frac = v; }
+    if let Some(v) = body.c_cooldown_hours { cfg.c_cooldown_hours = v; }
     if let Some(v) = body.max_sl_pct { cfg.max_sl_pct = v; }
     if let Some(v) = body.b_max_sl_pct { cfg.b_max_sl_pct = v; }
     if let Some(v) = body.cooldown_hours { cfg.cooldown_hours = v; }
@@ -152,6 +171,7 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.min_daily_vol_usd { cfg.min_daily_vol_usd = v; }
     if let Some(v) = body.enabled_a { cfg.enabled_a = v; }
     if let Some(v) = body.enabled_b { cfg.enabled_b = v; }
+    if let Some(v) = body.enabled_c { cfg.enabled_c = v; }
     if let Some(v) = body.running { cfg.running = v; }
     if let Some(v) = body.proxy_url { cfg.proxy_url = v; }
 
@@ -174,7 +194,7 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 ({:.1}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 ({:.1}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0,
                 cfg.a_vol_mult,
@@ -185,6 +205,11 @@ pub(super) async fn limitoco_config_save(
                 cfg.b_rsi2_min,
                 cfg.b_inv_sl_ref * 100.0,
                 cfg.b_btc_surge_guard_pct * 100.0,
+                if cfg.enabled_c { "开" } else { "关" },
+                cfg.c_coin_drop24_pct * 100.0,
+                cfg.c_rsi2_max,
+                cfg.c_limit_atr,
+                cfg.c_tp_rr,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,
                 cfg.daily_loss_limit_r

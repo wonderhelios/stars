@@ -73,12 +73,12 @@ pub(super) fn apply_repaired_manual_trade(
     }
     let sl_cost = state.config.sl_cost;
     let maker_fee = state.config.maker_fee;
-    let cooldown_hours = state.config.cooldown_hours;
 
     let tr = state.trades.get_mut(idx)?;
     if tr.reason != "MANUAL" || tr.exit_ts != tr.entry_ts {
         return None;
     }
+    let cooldown_hours = state.config.cooldown_hours_for(&tr.sleeve);
 
     let old_net_pnl = tr.net_pnl;
     let old_fee_usd = tr.fee_usd;
@@ -1093,11 +1093,7 @@ async fn reconcile_live(
             .values()
             .filter(|p| p.sleeve == pend.sleeve && p.side == pend.side)
             .count();
-        let slv_max = if pend.sleeve == "A" {
-            state.config.sleeve_a_max_pos
-        } else {
-            state.config.sleeve_b_max_pos
-        };
+        let slv_max = state.config.max_pos_for(&pend.sleeve);
         let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
         state.log_event(
             ts_ms,
@@ -1158,11 +1154,7 @@ pub(super) fn plan_live_pending_slot(
     side: i8,
     new_score: f64,
 ) -> std::result::Result<Option<String>, ()> {
-    let slv_max = if sleeve == "A" {
-        state.config.sleeve_a_max_pos
-    } else {
-        state.config.sleeve_b_max_pos
-    };
+    let slv_max = state.config.max_pos_for(sleeve);
     let slv_ss_max = state.config.max_same_side_for(sleeve, side);
     let free_total = state.config.max_total_positions.saturating_sub(state.positions.len());
     let slv_open = state.positions.values().filter(|p| p.sleeve == sleeve).count();
@@ -1236,11 +1228,7 @@ pub(super) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String
 
     let mut survivors: Vec<(&String, &PendingOrder)> = Vec::new();
     for (sym, pend) in &state.pending {
-        let slv_max = if pend.sleeve == "A" {
-            state.config.sleeve_a_max_pos
-        } else {
-            state.config.sleeve_b_max_pos
-        };
+        let slv_max = state.config.max_pos_for(&pend.sleeve);
         let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
         let slv_open = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
         let ss_open = state
@@ -1268,11 +1256,7 @@ pub(super) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String
     let mut kept_slv: HashMap<&str, usize> = HashMap::new();
     let mut kept_ss: HashMap<(&str, i8), usize> = HashMap::new();
     for (sym, pend) in survivors {
-        let slv_max = if pend.sleeve == "A" {
-            state.config.sleeve_a_max_pos
-        } else {
-            state.config.sleeve_b_max_pos
-        };
+        let slv_max = state.config.max_pos_for(&pend.sleeve);
         let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
         let slv_open = state.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
         let ss_open = state
@@ -1402,10 +1386,10 @@ async fn submit_live_signals(
         match binance.place_gtx_limit(&sym, sig.side, &qty_str, &lim_str, &coid).await {
             Ok(ord) => {
                 batch_notional += qty * lim_px;
-                if sig.sleeve == "A" {
-                    state.funnel.a_placed += 1;
-                } else {
-                    state.funnel.b_placed += 1;
+                match sig.sleeve.as_str() {
+                    "A" => state.funnel.a_placed += 1,
+                    "C" => state.funnel.c_placed += 1,
+                    _ => state.funnel.b_placed += 1,
                 }
                 let dist_pct = if sig.side == 1 {
                     (mark_px - lim_px) / mark_px.max(1e-12) * 100.0
@@ -1459,6 +1443,7 @@ async fn submit_live_signals(
                         exchange_order_id: Some(ord.order_id),
                         client_order_id: Some(coid),
                         order_qty: qty,
+                        signal_close: sig.signal_close,
                     },
                 );
             }

@@ -377,6 +377,7 @@
 }
 .ap-avatar.a { background: var(--warn-bg); color: var(--warn); }
 .ap-avatar.b { background: var(--blue-bg); color: var(--blue); }
+.ap-avatar.c { background: var(--pos-bg); color: var(--pos); }
 
 .ap-coin-title {
   display: flex;
