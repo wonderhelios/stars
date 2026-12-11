@@ -786,17 +786,18 @@ pub(crate) fn build_candidate_radar(
                     let btc_panic = btc.ret24h <= -btc_thresh;
                     let (status, blocker) = if c_cd {
                         ("blocked", "冷却中".to_string())
-                    } else if !btc_panic {
-                        ("near", format!("BTC24h待达-{:.0}%", btc_thresh * 100.0))
                     } else if fr > 0.0 {
                         ("blocked", "正费率拦".to_string())
                     } else if !sl_ok {
                         ("blocked", "SL超限".to_string())
+                    } else if cfg.c_rsi2_max < 99.9 && rsi2 > cfg.c_rsi2_max {
+                        let st = if btc_panic && rsi2 <= cfg.c_rsi2_max + 10.0 { "near" } else { "blocked" };
+                        (st, format!("RSI2 {:.0}/{:.0}", rsi2, cfg.c_rsi2_max))
+                    } else if !btc_panic {
+                        let st = if btc.ret24h <= -(btc_thresh - 0.015).max(0.0) { "near" } else { "blocked" };
+                        (st, format!("BTC24h待达-{:.0}%", btc_thresh * 100.0))
                     } else if ret24 > -cfg.c_coin_drop24_pct {
                         ("near", format!("24h待达-{:.0}%", cfg.c_coin_drop24_pct * 100.0))
-                    } else if cfg.c_rsi2_max < 99.9 && rsi2 > cfg.c_rsi2_max {
-                        let st = if rsi2 <= cfg.c_rsi2_max + 10.0 { "near" } else { "blocked" };
-                        (st, format!("RSI2 {:.0}/{:.0}", rsi2, cfg.c_rsi2_max))
                     } else {
                         ("ready", "已达标".to_string())
                     };
