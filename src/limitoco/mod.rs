@@ -90,12 +90,12 @@ pub fn utc_day_str(ts_ms: i64) -> String {
 pub mod binance;
 mod engine;
 pub(crate) mod feed;
-mod live_exec;
+pub(crate) mod live_exec;
 pub(crate) mod signals;
 mod types;
 
 pub use binance::BinanceCredentials;
-pub use feed::{fetch_live_marks_fast, step_once};
+pub use feed::{fetch_live_marks_fast, step_once_with_peer_lock};
 pub use live_exec::{flatten_all, preflight_live};
 pub use signals::{classify_binance_contract, compute_indicators};
 #[cfg(test)]

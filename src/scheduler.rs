@@ -31,7 +31,8 @@ pub fn spawn_all(state: &AppState) {
                 let path = st.active_path(&guard.config.mode);
                 (guard.clone(), path)
             };
-            crate::limitoco::step_once(&mut snapshot, &active_path, false).await;
+            let peer_syms = st.squeeze_live_symbols().await;
+            crate::limitoco::step_once_with_peer_lock(&mut snapshot, &active_path, false, &peer_syms).await;
             let mut guard = st.limitoco.lock().await;
             if guard.started_at == snapshot.started_at && guard.config.mode == snapshot.config.mode {
                 let latest_cfg = guard.config.clone();
@@ -60,14 +61,24 @@ pub fn spawn_all(state: &AppState) {
             let Ok(_gate) = sq.squeeze_gate.try_lock() else {
                 continue;
             };
-            let mut snapshot = sq.squeeze.lock().await.clone();
-            crate::squeeze::step_once(&mut snapshot, &sq.squeeze_path, false).await;
+            let (mut snapshot, active_path) = {
+                let guard = sq.squeeze.lock().await;
+                let path = sq.squeeze_active_path(&guard.config.mode);
+                (guard.clone(), path)
+            };
+            let peer_syms = sq.limitoco_live_symbols().await;
+            crate::squeeze::step_once_with_peer_lock(&mut snapshot, &active_path, false, &peer_syms).await;
             let mut guard = sq.squeeze.lock().await;
-            if guard.started_at == snapshot.started_at {
+            if guard.started_at == snapshot.started_at && guard.config.mode == snapshot.config.mode {
                 let latest_cfg = guard.config.clone();
+                let cur_running = snapshot.config.running;
                 *guard = snapshot;
-                guard.sync_config(latest_cfg, crate::limitoco::now_ms());
-                let _ = guard.save(&sq.squeeze_path);
+                let mut merged = latest_cfg;
+                if !cur_running {
+                    merged.running = false;
+                }
+                guard.sync_config(merged, crate::limitoco::now_ms());
+                let _ = guard.save(&active_path);
             }
         }
     });

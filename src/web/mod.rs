@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -26,6 +26,7 @@ pub struct AppState {
     pub limitoco_gate: Arc<Mutex<()>>,
     pub squeeze: Arc<Mutex<crate::squeeze::SqueezeState>>,
     pub squeeze_path: Arc<PathBuf>,
+    pub squeeze_live_path: Arc<PathBuf>,
     pub squeeze_gate: Arc<Mutex<()>>,
     /// Short-lived (5s) public Binance mark-price cache for real-time open-position PnL on UI refresh.
     pub live_marks: Arc<Mutex<(i64, HashMap<String, f64>)>>,
@@ -38,6 +39,38 @@ impl AppState {
         } else {
             (*self.shadow_path).clone()
         }
+    }
+
+    pub fn squeeze_active_path(&self, mode: &str) -> PathBuf {
+        if mode.eq_ignore_ascii_case("live") {
+            (*self.squeeze_live_path).clone()
+        } else {
+            (*self.squeeze_path).clone()
+        }
+    }
+
+    /// Symbols currently owned (open positions or resting GTX pending orders) by live Limit-OCO.
+    /// Used by Squeeze live mode to prevent same-account One-Way symbol collisions.
+    pub async fn limitoco_live_symbols(&self) -> HashSet<String> {
+        let g = self.limitoco.lock().await;
+        if g.config.mode != "live" {
+            return HashSet::new();
+        }
+        let mut s: HashSet<String> = g.positions.keys().cloned().collect();
+        for k in g.pending.keys() {
+            s.insert(k.clone());
+        }
+        s
+    }
+
+    /// Symbols currently owned (open positions) by live Squeeze.
+    /// Used by Limit-OCO live mode to prevent same-account One-Way symbol collisions.
+    pub async fn squeeze_live_symbols(&self) -> HashSet<String> {
+        let g = self.squeeze.lock().await;
+        if g.config.mode != "live" {
+            return HashSet::new();
+        }
+        g.positions.keys().cloned().collect()
     }
 }
 
@@ -66,6 +99,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/limitoco/flatten", post(limitoco::limitoco_flatten))
         .route("/api/squeeze", get(squeeze::squeeze_status))
         .route("/api/squeeze/config", get(squeeze::squeeze_config_get).post(squeeze::squeeze_config_save))
+        .route("/api/squeeze/mode", post(squeeze::squeeze_switch_mode))
+        .route("/api/squeeze/preflight", post(squeeze::squeeze_preflight))
         .route("/api/squeeze/start", post(squeeze::squeeze_start))
         .route("/api/squeeze/stop", post(squeeze::squeeze_stop))
         .route("/api/squeeze/step", post(squeeze::squeeze_step))

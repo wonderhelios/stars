@@ -11,6 +11,7 @@ use serde_json::json;
 
 pub(super) async fn squeeze_status(State(state): State<AppState>) -> Response {
     let mut snap = state.squeeze.lock().await.clone();
+    snap.refresh_credential_status();
 
     // Refresh real-time mark prices (5s shared cache) whenever open positions exist
     if !snap.positions.is_empty() {
@@ -38,7 +39,7 @@ pub(super) async fn squeeze_status(State(state): State<AppState>) -> Response {
         };
         if let Some((m_ts, marks)) = marks_opt {
             snap.recompute_stats(&marks, m_ts, false);
-            snap.record_history_point(m_ts, snap.equity, snap.gross_leverage);
+            snap.record_history_point(m_ts, snap.curve_equity(), snap.gross_leverage);
             snap.last_update = snap.last_update.max(m_ts);
         }
     }
@@ -163,7 +164,11 @@ pub(super) async fn squeeze_config_save(
 
     cfg.sanitize();
     let now = crate::limitoco::now_ms();
-    let untouched = guard.trades.is_empty() && guard.positions.is_empty() && guard.last_bar_ms == 0;
+    let active_path = state.squeeze_active_path(&cfg.mode);
+    let untouched = cfg.mode == "shadow"
+        && guard.trades.is_empty()
+        && guard.positions.is_empty()
+        && guard.last_bar_ms == 0;
     if untouched && (guard.capital - cfg.capital).abs() > 1e-6 {
         *guard = crate::squeeze::SqueezeState::new_with_config(cfg.clone(), now);
     } else {
@@ -184,7 +189,7 @@ pub(super) async fn squeeze_config_save(
             ),
         );
     }
-    if let Err(e) = guard.save(&state.squeeze_path) {
+    if let Err(e) = guard.save(&active_path) {
         *guard = previous;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -195,31 +200,158 @@ pub(super) async fn squeeze_config_save(
     Json(json!({ "ok": true, "config": guard.config, "state": &*guard })).into_response()
 }
 
+pub(super) async fn squeeze_preflight(State(state): State<AppState>) -> Response {
+    let proxy = state.squeeze.lock().await.config.proxy_url.clone();
+    let rep = crate::limitoco::preflight_live(&proxy).await;
+    Json(rep).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct SqueezeSwitchModeBody {
+    mode: String,
+}
+
+pub(super) async fn squeeze_switch_mode(
+    State(state): State<AppState>,
+    Json(body): Json<SqueezeSwitchModeBody>,
+) -> Response {
+    let target = if body.mode.trim().eq_ignore_ascii_case("live") {
+        "live"
+    } else if body.mode.trim().eq_ignore_ascii_case("shadow") {
+        "shadow"
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "mode 必须为 shadow 或 live"})),
+        )
+            .into_response();
+    };
+
+    let _gate = match state.squeeze_gate.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"ok": false, "error": "轧空引擎正在扫描，请稍后切换"})),
+            )
+                .into_response();
+        }
+    };
+
+    let cur_proxy = state.squeeze.lock().await.config.proxy_url.clone();
+    let mut preflight_bal = 0.0;
+    if target == "live" {
+        let rep = crate::limitoco::preflight_live(&cur_proxy).await;
+        if !rep.ok {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": rep.message, "preflight": rep})),
+            )
+                .into_response();
+        }
+        preflight_bal = rep.total_margin_balance;
+    }
+
+    let now = crate::limitoco::now_ms();
+    let mut guard = state.squeeze.lock().await;
+    if guard.config.mode == target {
+        guard.refresh_credential_status();
+        return Json(json!({"ok": true, "state": &*guard})).into_response();
+    }
+
+    // Save current mode's ledger cleanly (paused) before switching
+    let prev_path = state.squeeze_active_path(&guard.config.mode);
+    guard.config.running = false;
+    guard.running = false;
+    guard.status_text = "已暂停".into();
+    let _ = guard.save(&prev_path);
+
+    // Load target mode's isolated ledger
+    let next_path = state.squeeze_active_path(target);
+    let mut next_state = if next_path.exists() {
+        crate::squeeze::SqueezeState::load(&next_path)
+    } else {
+        let mut cfg = crate::squeeze::SqueezeConfig::default();
+        cfg.mode = target.into();
+        cfg.proxy_url = cur_proxy;
+        if target == "live" {
+            // Default fresh live ledger to verified optimal coexistence preset: 0.5x-T150 + EMA18 + 2 slots
+            cfg.apply_tier_preset("0.5x-T150");
+            cfg.max_positions = 2;
+            cfg.ema_exit_period = 18;
+            if preflight_bal > 0.0 {
+                cfg.capital = preflight_bal;
+            }
+        }
+        crate::squeeze::SqueezeState::new_with_config(cfg, now)
+    };
+    next_state.config.mode = target.into();
+    next_state.config.running = false;
+    next_state.sync_config(next_state.config.clone(), now);
+    next_state.log_event(
+        now,
+        "MODE",
+        "",
+        format!(
+            "切换至{}模式（已默认暂停，同账户 starsq_ 独立隔离 + 跨引擎同币互斥锁已就绪，确认参数后点击启动）",
+            if target == "live" { "币安实盘 (LIVE)" } else { "影子模拟 (SHADOW)" }
+        ),
+    );
+    if let Err(e) = next_state.save(&next_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": format!("保存状态失败: {e}")})),
+        )
+            .into_response();
+    }
+    *guard = next_state;
+    Json(json!({"ok": true, "state": &*guard})).into_response()
+}
+
 pub(super) async fn squeeze_start(State(state): State<AppState>) -> Response {
     let _gate = match state.squeeze_gate.try_lock() {
         Ok(g) => g,
         Err(_) => {
             return (
                 StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "轧空影子引擎正在扫描，请稍候"})),
+                Json(json!({"ok": false, "error": "轧空引擎正在扫描，请稍候"})),
             )
                 .into_response();
         }
     };
-    let mut snapshot = {
+    let (mut snapshot, active_path) = {
         let mut guard = state.squeeze.lock().await;
+        if guard.config.mode == "live" && crate::limitoco::BinanceCredentials::from_env().is_none() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "未配置 BINANCE_API_KEY / BINANCE_API_SECRET，无法启动轧空实盘"})),
+            )
+                .into_response();
+        }
         let now = crate::limitoco::now_ms();
         let mut cfg = guard.config.clone();
         cfg.running = true;
         guard.sync_config(cfg, now);
-        guard.log_event(now, "START", "", "启动负费率轧空影子引擎".into());
-        let _ = guard.save(&state.squeeze_path);
-        guard.clone()
+        let is_live = guard.config.mode == "live";
+        guard.log_event(
+            now,
+            "START",
+            "",
+            if is_live {
+                "启动负费率轧空币安实盘引擎 (starsq_ 隔离 · 同账户互斥保护)".into()
+            } else {
+                "启动负费率轧空影子引擎".into()
+            },
+        );
+        let p = state.squeeze_active_path(&guard.config.mode);
+        let _ = guard.save(&p);
+        (guard.clone(), p)
     };
-    crate::squeeze::step_once(&mut snapshot, &state.squeeze_path, true).await;
+    let peer_syms = state.limitoco_live_symbols().await;
+    crate::squeeze::step_once_with_peer_lock(&mut snapshot, &active_path, true, &peer_syms).await;
     let mut guard = state.squeeze.lock().await;
     *guard = snapshot;
-    let _ = guard.save(&state.squeeze_path);
+    let _ = guard.save(&active_path);
     Json(json!({ "ok": true, "state": &*guard })).into_response()
 }
 
@@ -229,8 +361,9 @@ pub(super) async fn squeeze_stop(State(state): State<AppState>) -> Response {
     let mut cfg = guard.config.clone();
     cfg.running = false;
     guard.sync_config(cfg, now);
-    guard.log_event(now, "STOP", "", "已暂停轧空影子引擎（现有影子持仓保持不动）".into());
-    if let Err(e) = guard.save(&state.squeeze_path) {
+    guard.log_event(now, "STOP", "", "已暂停轧空引擎（现有持仓保持不动）".into());
+    let p = state.squeeze_active_path(&guard.config.mode);
+    if let Err(e) = guard.save(&p) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok": false, "error": format!("保存状态失败: {e}")})),
@@ -246,17 +379,21 @@ pub(super) async fn squeeze_step(State(state): State<AppState>) -> Response {
         Err(_) => {
             return (
                 StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "轧空影子引擎正在扫描，请稍候"})),
+                Json(json!({"ok": false, "error": "轧空引擎正在扫描，请稍候"})),
             )
                 .into_response();
         }
     };
-    let mut snapshot = state.squeeze.lock().await.clone();
-    crate::squeeze::step_once(&mut snapshot, &state.squeeze_path, true).await;
+    let (mut snapshot, active_path) = {
+        let guard = state.squeeze.lock().await;
+        (guard.clone(), state.squeeze_active_path(&guard.config.mode))
+    };
+    let peer_syms = state.limitoco_live_symbols().await;
+    crate::squeeze::step_once_with_peer_lock(&mut snapshot, &active_path, true, &peer_syms).await;
     let mut guard = state.squeeze.lock().await;
-    if guard.started_at == snapshot.started_at {
+    if guard.started_at == snapshot.started_at && guard.config.mode == snapshot.config.mode {
         *guard = snapshot;
-        let _ = guard.save(&state.squeeze_path);
+        let _ = guard.save(&active_path);
     }
     Json(json!({ "ok": true, "state": &*guard })).into_response()
 }
@@ -275,12 +412,19 @@ pub(super) async fn squeeze_reset(
         Err(_) => {
             return (
                 StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "轧空影子引擎正在扫描，请稍候"})),
+                Json(json!({"ok": false, "error": "轧空引擎正在扫描，请稍候"})),
             )
                 .into_response();
         }
     };
     let mut guard = state.squeeze.lock().await;
+    if guard.config.mode == "live" && !guard.positions.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "轧空实盘存在活跃持仓，请先执行「一键平仓」后再重置记账"})),
+        )
+            .into_response();
+    }
     let mut cfg = guard.config.clone();
     if let Some(Json(b)) = body {
         if let Some(c) = b.capital {
@@ -291,8 +435,9 @@ pub(super) async fn squeeze_reset(
     }
     cfg.running = false;
     let now = crate::limitoco::now_ms();
-    let fresh = crate::squeeze::SqueezeState::new_with_config(cfg, now);
-    if let Err(e) = fresh.save(&state.squeeze_path) {
+    let fresh = crate::squeeze::SqueezeState::new_with_config(cfg.clone(), now);
+    let p = state.squeeze_active_path(&cfg.mode);
+    if let Err(e) = fresh.save(&p) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok": false, "error": format!("重置保存失败: {e}")})),
@@ -309,25 +454,19 @@ pub(super) async fn squeeze_flatten(State(state): State<AppState>) -> Response {
         Err(_) => {
             return (
                 StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": "轧空影子引擎正在扫描，请稍候"})),
+                Json(json!({"ok": false, "error": "轧空引擎正在扫描，请稍候"})),
             )
                 .into_response();
         }
     };
-    let proxy = state.squeeze.lock().await.config.proxy_url.clone();
-    let marks = crate::limitoco::fetch_live_marks_fast(&proxy)
-        .await
-        .unwrap_or_default();
-    let now = crate::limitoco::now_ms();
     let mut guard = state.squeeze.lock().await;
-    let closed = guard.flatten_all(&marks, now);
-    if let Err(e) = guard.save(&state.squeeze_path) {
-        return (
+    let active_path = state.squeeze_active_path(&guard.config.mode);
+    match crate::squeeze::flatten_all_live(&mut guard, &active_path).await {
+        Ok(msg) => Json(json!({ "ok": true, "message": msg, "state": &*guard })).into_response(),
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": format!("保存状态失败: {e}")})),
+            Json(json!({"ok": false, "error": format!("全平失败: {e}")})),
         )
-            .into_response();
+            .into_response(),
     }
-    let msg = format!("轧空影子已平仓 {closed} 笔并暂停");
-    Json(json!({ "ok": true, "message": msg, "state": &*guard })).into_response()
 }

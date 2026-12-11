@@ -32,7 +32,7 @@ pub(super) fn should_skip_stale_position_reconcile(
 /// Select the chronological closing fills belonging to a single position of size `expected_qty`
 /// opened at `entry_ts`, stopping once `expected_qty` has been covered so subsequent trades on
 /// the same symbol are never merged in.
-pub(super) fn select_closing_fills_for_qty(
+pub(crate) fn select_closing_fills_for_qty(
     fills: &[BinanceTradeFill],
     entry_ts: i64,
     expected_qty: f64,
@@ -324,7 +324,7 @@ pub(super) fn mark_live_tp1_filled(
 
 /// Match Binance Algo Order terminal/in-flight trigger statuses so fast 5s/30s polling
 /// never mislabels an actively triggering SL fill as `"MANUAL"`.
-pub(super) fn is_algo_sl_triggered(status: &str) -> bool {
+pub(crate) fn is_algo_sl_triggered(status: &str) -> bool {
     matches!(
         status,
         "TRIGGERED" | "TRIGGERING" | "FINISHED" | "FILLED" | "EXECUTED"
@@ -332,7 +332,7 @@ pub(super) fn is_algo_sl_triggered(status: &str) -> bool {
 }
 
 /// Compute quantity-weighted VWAP exit price across closing `userTrades` fills.
-pub(super) fn closing_fills_vwap(fills: &[BinanceTradeFill]) -> Option<f64> {
+pub(crate) fn closing_fills_vwap(fills: &[BinanceTradeFill]) -> Option<f64> {
     let mut sum_pq = 0.0;
     let mut sum_q = 0.0;
     for f in fills {
@@ -351,7 +351,7 @@ pub(super) fn closing_fills_vwap(fills: &[BinanceTradeFill]) -> Option<f64> {
 /// Target Binance account leverage for Cross Margin mode:
 /// must cover `max_total_gross_lev` (at least 6x, capped at 10x) so concurrent `free_2x`
 /// resting orders do not trip `-2019 Margin is insufficient` while risk stays enforced in code.
-pub(super) fn live_target_leverage(max_total_gross_lev: f64) -> u32 {
+pub(crate) fn live_target_leverage(max_total_gross_lev: f64) -> u32 {
     (max_total_gross_lev.ceil() as u32).max(6).clamp(6, 10)
 }
 
@@ -395,7 +395,7 @@ async fn reconcile_live(
     mark_prices: &HashMap<String, f64>,
     ts_ms: i64,
     record_history: bool,
-) -> Result<()> {
+) -> Result<super::binance::BinanceAccountSummary> {
     state.roll_daily_breaker(ts_ms);
     let _ = binance.sync_time().await?;
 
@@ -1133,7 +1133,7 @@ async fn reconcile_live(
     if strat_eq > 0.0 {
         state.record_history_point(ts_ms, strat_eq, state.gross_leverage);
     }
-    Ok(())
+    Ok(acct)
 }
 
 /// Pure decision helper for live `free_2x` pending queue + score-priority replacement.
@@ -1278,7 +1278,9 @@ pub(super) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String
 async fn submit_live_signals(
     state: &mut LimitOcoState,
     binance: &BinanceClient,
+    acct: &super::binance::BinanceAccountSummary,
     signals: Vec<SignalOrder>,
+    peer_blocked: &HashSet<String>,
     filters: &HashMap<String, SymbolFilter>,
     mark_prices: &HashMap<String, f64>,
     ts_ms: i64,
@@ -1295,10 +1297,32 @@ async fn submit_live_signals(
         if state.positions.contains_key(&sym) || state.pending.contains_key(&sym) {
             continue;
         }
+        if peer_blocked.contains(&sym) {
+            state.log_event(
+                ts_ms,
+                "INFO",
+                &sym,
+                &sig.sleeve,
+                format!("[{}] 同账户互斥跳过 {}：轧空实盘已持有该标的", sig.sleeve, sym),
+            );
+            continue;
+        }
 
         let Some(flt) = filters.get(&sym) else {
             continue;
         };
+        if let Some(lp) = acct.positions.get(&sym) {
+            if lp.position_amt.abs() >= flt.step_size * 0.5 {
+                state.log_event(
+                    ts_ms,
+                    "INFO",
+                    &sym,
+                    &sig.sleeve,
+                    format!("[{}] 跳过 {}：币安账户已存在持仓 ({:.4})，避免单向持仓串仓", sig.sleeve, sym, lp.position_amt),
+                );
+                continue;
+            }
+        }
         let (lim_px, lim_str) = round_price(
             sig.limit_px,
             flt,
@@ -1459,10 +1483,11 @@ pub(super) async fn step_live_hourly(
     asset_class_by_sym: &HashMap<String, String>,
     filters: &HashMap<String, SymbolFilter>,
     mark_prices: &HashMap<String, f64>,
+    peer_blocked: &HashSet<String>,
     now: i64,
 ) -> Result<()> {
     let binance = build_live_client(http, base)?;
-    reconcile_live(state, &binance, asset_class_by_sym, filters, mark_prices, now, true).await?;
+    let acct = reconcile_live(state, &binance, asset_class_by_sym, filters, mark_prices, now, true).await?;
 
     const LIVE_SIGNAL_WINDOW_MS: i64 = 10 * 60_000;
     let is_new_bar = latest_closed_bar_ts > state.last_bar_ms;
@@ -1492,7 +1517,7 @@ pub(super) async fn step_live_hourly(
             ),
         );
     } else if !signals.is_empty() {
-        submit_live_signals(state, &binance, signals, filters, mark_prices, now).await;
+        submit_live_signals(state, &binance, &acct, signals, peer_blocked, filters, mark_prices, now).await;
     }
 
     Ok(())
@@ -1508,7 +1533,8 @@ pub(super) async fn step_live_intrabar(
     now: i64,
 ) -> Result<()> {
     let binance = build_live_client(http, base)?;
-    reconcile_live(state, &binance, asset_class_by_sym, filters, mark_prices, now, false).await
+    let _ = reconcile_live(state, &binance, asset_class_by_sym, filters, mark_prices, now, false).await?;
+    Ok(())
 }
 
 /// Emergency flatten: pause engine, cancel all resting orders, and close all open positions.

@@ -23,6 +23,7 @@ use std::sync::Arc;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const CLIENT_OID_PREFIX: &str = "stars_";
+pub const SQUEEZE_CLIENT_OID_PREFIX: &str = "starsq_";
 
 #[derive(Clone)]
 pub struct BinanceCredentials {
@@ -569,6 +570,31 @@ impl BinanceClient {
         Ok(parse_order(&v))
     }
 
+    pub async fn place_market_entry(
+        &self,
+        symbol: &str,
+        side: i8,
+        qty_str: &str,
+        client_oid: &str,
+    ) -> Result<BinanceOrder> {
+        let ord_side = if side == 1 { "BUY" } else { "SELL" };
+        let v = self
+            .send_signed(
+                reqwest::Method::POST,
+                "/fapi/v1/order",
+                &[
+                    ("symbol", symbol.to_string()),
+                    ("side", ord_side.into()),
+                    ("type", "MARKET".into()),
+                    ("quantity", qty_str.to_string()),
+                    ("newOrderRespType", "RESULT".into()),
+                    ("newClientOrderId", client_oid.to_string()),
+                ],
+            )
+            .await?;
+        Ok(parse_order(&v))
+    }
+
     pub async fn place_market_close(
         &self,
         symbol: &str,
@@ -780,8 +806,18 @@ pub(crate) fn parse_algo_order(v: &Value) -> BinanceOrder {
     }
 }
 
-pub fn make_client_oid(kind: &str, sleeve: &str, symbol: &str, ts_ms: i64) -> String {
+pub fn make_client_oid_with_prefix(
+    prefix: &str,
+    kind: &str,
+    sleeve: &str,
+    symbol: &str,
+    ts_ms: i64,
+) -> String {
     let sym_short: String = symbol.chars().take(10).collect();
-    let tag = format!("{CLIENT_OID_PREFIX}{kind}_{}_{sym_short}_{}", sleeve.to_lowercase(), ts_ms % 100_000_000);
+    let tag = format!("{prefix}{kind}_{}_{sym_short}_{}", sleeve.to_lowercase(), ts_ms % 100_000_000);
     tag.chars().take(35).collect()
+}
+
+pub fn make_client_oid(kind: &str, sleeve: &str, symbol: &str, ts_ms: i64) -> String {
+    make_client_oid_with_prefix(CLIENT_OID_PREFIX, kind, sleeve, symbol, ts_ms)
 }

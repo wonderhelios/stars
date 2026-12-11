@@ -24,6 +24,7 @@ mod web_tests {
         let shadow_path = dir.join("limitoco_shadow.json");
         let live_path = dir.join("limitoco_live.json");
         let squeeze_path = dir.join("squeeze_shadow.json");
+        let squeeze_live_path = dir.join("squeeze_live.json");
         let st = AppState {
             auth_token: token.map(|s| s.to_string()),
             limitoco: Arc::new(Mutex::new(crate::limitoco::LimitOcoState::default())),
@@ -32,6 +33,7 @@ mod web_tests {
             limitoco_gate: Arc::new(Mutex::new(())),
             squeeze: Arc::new(Mutex::new(crate::squeeze::SqueezeState::default())),
             squeeze_path: Arc::new(squeeze_path),
+            squeeze_live_path: Arc::new(squeeze_live_path),
             squeeze_gate: Arc::new(Mutex::new(())),
             live_marks: Arc::new(Mutex::new((0, std::collections::HashMap::new()))),
         };
@@ -257,6 +259,140 @@ mod web_tests {
         assert_eq!(rst.status(), StatusCode::OK);
         let rv = read_json(rst).await;
         assert_eq!(rv["state"]["capital"], 8000.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn same_account_symbol_mutex_tracks_only_live_engines() {
+        let (st, dir) = test_state(None);
+        // Both in shadow mode -> peer symbol lock sets stay empty
+        assert!(st.limitoco_live_symbols().await.is_empty());
+        assert!(st.squeeze_live_symbols().await.is_empty());
+
+        // Switch Limit-OCO to live with 1 open pos + 1 pending order -> Squeeze sees BOTH blocked
+        {
+            let mut lg = st.limitoco.lock().await;
+            lg.config.mode = "live".into();
+            lg.mode = "live".into();
+            lg.positions.insert(
+                "JCTUSDT".into(),
+                crate::limitoco::OpenPosition {
+                    sleeve: "B".into(),
+                    symbol: "JCTUSDT".into(),
+                    asset_class: "crypto".into(),
+                    side: -1,
+                    entry_ts: 1,
+                    last_fund_ts: 1,
+                    entry_px: 1.0,
+                    mark_px: 1.0,
+                    qty: 100.0,
+                    orig_qty: 100.0,
+                    notional: 100.0,
+                    risk_usd: 10.0,
+                    sl_px: 1.1,
+                    tp_px: 0.9,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    tp1_qty: 100.0,
+                    tp2_qty: 0.0,
+                    sl_pct: 10.0,
+                    tp_pct: 10.0,
+                    max_hold_bars: 96,
+                    max_hold_hours: 96,
+                    hold_bars: 0,
+                    hold_hours: 0,
+                    fee_usd: 0.0,
+                    funding_usd: 0.0,
+                    unreal_pnl: 0.0,
+                    unreal_r: 0.0,
+                    progress_pct: 0.0,
+                    reason: "t".into(),
+                    sl_order_id: None,
+                    tp_order_id: None,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
+                    is_live: true,
+                },
+            );
+            lg.pending.insert(
+                "LITUSDT".into(),
+                crate::limitoco::PendingOrder {
+                    sleeve: "B".into(),
+                    symbol: "LITUSDT".into(),
+                    side: -1,
+                    limit_px: 2.0,
+                    mark_px: 1.9,
+                    dist_to_fill_pct: 5.0,
+                    sl_px: 2.2,
+                    tp_px: 1.9,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    sl_pct: 10.0,
+                    tp_pct: 5.0,
+                    expire_hours: 12,
+                    max_hold_bars: 96,
+                    age_hours: 0,
+                    score: 0.1,
+                    funding_bp: 0.5,
+                    created_ts: 1,
+                    reason: "t".into(),
+                    exchange_order_id: Some(1),
+                    client_order_id: Some("stars_e_b_LITUSDT_1".into()),
+                    order_qty: 10.0,
+                    signal_close: 1.95,
+                },
+            );
+        }
+        let lim_syms = st.limitoco_live_symbols().await;
+        assert!(lim_syms.contains("JCTUSDT"));
+        assert!(lim_syms.contains("LITUSDT"));
+        assert_eq!(lim_syms.len(), 2);
+
+        // Switch Squeeze to live with 1 open pos -> Limit-OCO sees WOOUSDT blocked
+        {
+            let mut sg = st.squeeze.lock().await;
+            sg.config.mode = "live".into();
+            sg.mode = "live".into();
+            sg.positions.insert(
+                "WOOUSDT".into(),
+                crate::squeeze::types::SqueezePosition {
+                    symbol: "WOOUSDT".into(),
+                    side: 1,
+                    entry_ts: 1,
+                    last_fund_ts: 1,
+                    entry_px: 0.2,
+                    mark_px: 0.21,
+                    ema_exit_px: 0.19,
+                    qty: 500.0,
+                    notional: 105.0,
+                    risk_usd: 10.0,
+                    sl_px: 0.18,
+                    sl_pct: 0.1,
+                    max_hold_hours: 168,
+                    hold_bars: 1,
+                    hold_hours: 1,
+                    fee_usd: 0.1,
+                    funding_usd: 0.2,
+                    unreal_pnl: 5.0,
+                    unreal_r: 0.5,
+                    peak_r: 0.5,
+                    entry_funding_bp: -2.0,
+                    entry_vol_ratio: 3.0,
+                    funding_interval_h: 8,
+                    reason: "t".into(),
+                    sl_order_id: Some(99),
+                    is_live: true,
+                },
+            );
+        }
+        let sq_syms = st.squeeze_live_symbols().await;
+        assert!(sq_syms.contains("WOOUSDT"));
+        assert_eq!(sq_syms.len(), 1);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

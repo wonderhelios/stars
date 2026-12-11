@@ -23,18 +23,21 @@ export function createSqueezeView() {
   let pgEvents = 1;
   let busy = false;
   let cdTimer = null;
+  let preflightMsg = "";
+  let preflightOk = false;
 
   function syncNavbar() {
     if (!data) return;
+    const isLive = data.mode === "live";
     const badge = document.getElementById("nav-mode-badge");
     if (badge) {
-      badge.className = "pm-mode-badge shadow";
-      badge.innerHTML = `<span class="dot"></span>轧空影子`;
+      badge.className = `pm-mode-badge ${isLive ? "live" : "shadow"}`;
+      badge.innerHTML = `<span class="dot"></span>${isLive ? "轧空实盘" : "轧空影子"}`;
     }
     const runBtn = document.getElementById("btn-toggle-run");
     if (runBtn) {
-      runBtn.textContent = data.running ? "暂停" : "启动影子";
-      runBtn.className = data.running ? "pm-btn ghost sm" : "pm-btn primary sm";
+      runBtn.textContent = data.running ? "暂停" : isLive ? "启动实盘" : "启动影子";
+      runBtn.className = data.running ? "pm-btn ghost sm" : isLive ? "pm-btn pos sm" : "pm-btn primary sm";
     }
     updateCountdown();
   }
@@ -74,9 +77,24 @@ export function createSqueezeView() {
   async function load() {
     data = await apiGet("/api/squeeze");
     const foot = document.getElementById("foot-updated");
-    if (foot) foot.textContent = `轧空影子 · 同步于 ${fmtBj(data.last_update || Date.now())}`;
+    if (foot) foot.textContent = `${data.mode === "live" ? "轧空实盘" : "轧空影子"} · 同步于 ${fmtBj(data.last_update || Date.now())}`;
     syncNavbar();
     render();
+  }
+
+  async function switchMode(target) {
+    if (!data || busy || data.mode === target) return;
+    if (target === "live") {
+      const ok = confirm(
+        "确认将「负费率轧空」切换为币安 USD-M 实盘模式？\n\n同账户安全隔离：\n• 独立订单前缀 starsq_，全平不影响主策略\n• 跨引擎同币互斥锁（自动避开主策略持仓/挂单）\n• 首次实盘默认 0.5x-T150 (0.5%R · 最多2仓 · EMA18)，切换后默认暂停，确认参数后再点启动。"
+      );
+      if (!ok) return;
+    }
+    await runAction(
+      "/api/squeeze/mode",
+      { mode: target },
+      target === "live" ? "轧空已切至币安实盘（默认暂停）" : "轧空已切至影子模拟"
+    );
   }
 
   async function runAction(url, payload, okMsg) {
@@ -99,8 +117,12 @@ export function createSqueezeView() {
 
   function triggerFlatten() {
     if (!data) return;
-    if (confirm("确认平掉所有负费率轧空影子持仓并暂停引擎？")) {
-      runAction("/api/squeeze/flatten", {}, "轧空影子已全平并暂停");
+    const isLive = data.mode === "live";
+    const msg = isLive
+      ? "确认紧急撤销所有 starsq_ 止损单、市价平掉全部轧空实盘仓位并暂停？（主策略 Limit-OCO 仓位不受影响）"
+      : "确认平掉所有负费率轧空影子持仓并暂停引擎？";
+    if (confirm(msg)) {
+      runAction("/api/squeeze/flatten", {}, isLive ? "轧空实盘已全平并暂停" : "轧空影子已全平并暂停");
     }
   }
 
@@ -168,7 +190,7 @@ export function createSqueezeView() {
                         <span class="pill pos">轧空多</span>
                         <span class="pill blue">${p.funding_interval_h || 8}h</span>
                       </div>
-                      <div class="ap-coin-sub">费率 ${fmtNum(p.entry_funding_bp, 2)}bp · 量比 ${fmtNum(p.entry_vol_ratio, 1)}x · 资金费 <b class="${signCls(baseFund)}">${fmtSignedUsd(baseFund, 2)}</b></div>
+                      <div class="ap-coin-sub">${p.is_live ? (p.sl_order_id ? `<span class="pos">Algo SL</span> · ` : `<span class="warn">待补SL</span> · `) : ""}费率 ${fmtNum(p.entry_funding_bp, 2)}bp · 量比 ${fmtNum(p.entry_vol_ratio, 1)}x · 资金费 <b class="${signCls(baseFund)}">${fmtSignedUsd(baseFund, 2)}</b></div>
                     </div>
                   </div>
 
@@ -346,6 +368,7 @@ export function createSqueezeView() {
 
   function renderBoard() {
     const d = data;
+    const isLive = d.mode === "live";
     const cfg = d.config || {};
     const uni = d.universe || {};
     const fn = d.funnel || {};
@@ -373,16 +396,15 @@ export function createSqueezeView() {
           <div class="ap-hero-card">
             <div>
               <div class="ap-hero-top">
-                <span class="ap-eyebrow">负费率轧空 · 独立影子总权益</span>
-                <span class="pill blue">${esc(cfg.risk_tier || "0.5x-T80")} · ${((cfg.risk_per_trade ?? 0.005) * 100).toFixed(1)}%R</span>
+                <span class="ap-eyebrow">${isLive ? "负费率轧空 · 币安实盘总权益" : "负费率轧空 · 独立影子总权益"}</span>
+                <span class="pill ${isLive ? "pos" : "blue"}">${esc(cfg.risk_tier || "0.5x-T80")} · ${((cfg.risk_per_trade ?? 0.005) * 100).toFixed(1)}%R</span>
               </div>
               <div class="ap-hero-num">${fmtUsd(d.equity)}</div>
               <div class="ap-hero-sub">
-                <span class="${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)} (${fmtPct(d.pnl_pct, 2, true)})</span>
+                <span class="${signCls(d.pnl)}">${isLive ? "纯策略 " : ""}${fmtSignedUsd(d.pnl)} (${fmtPct(d.pnl_pct, 2, true)})</span>
                 <span class="sep">·</span>
-                <span class="meta">实时浮盈 <b class="${signCls(d.unrealized_pnl)}">${fmtSignedUsd(d.unrealized_pnl)}</b></span>
-                <span class="sep">·</span>
-                <span class="meta">累计资金费 <b class="${signCls(d.total_funding)}">${fmtSignedUsd(d.total_funding, 2)}</b></span>
+                <span class="meta">${isLive ? "策略浮盈" : "实时浮盈"} <b class="${signCls(d.unrealized_pnl)}">${fmtSignedUsd(d.unrealized_pnl)}</b></span>
+                ${isLive ? `<span class="sep">·</span><span class="meta">可用 ${fmtUsd(d.available_balance, 0)}</span>` : `<span class="sep">·</span><span class="meta">累计资金费 <b class="${signCls(d.total_funding)}">${fmtSignedUsd(d.total_funding, 2)}</b></span>`}
               </div>
             </div>
 
@@ -409,7 +431,7 @@ export function createSqueezeView() {
           <div class="ap-chart-card">
             <div class="ap-chart-head">
               <div>
-                <div class="ap-eyebrow">影子收益曲线</div>
+                <div class="ap-eyebrow">${isLive ? "纯策略收益曲线" : "影子收益曲线"}</div>
                 <div class="ap-chart-val ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)}</div>
               </div>
               <div class="ap-seg" id="sq-range">
@@ -426,12 +448,16 @@ export function createSqueezeView() {
         <!-- Row 2: 3-Card Bento Strip -->
         <section class="ap-bento-3">
           <div class="ap-bento-card">
-            <div>
-              <div class="ap-hero-top" style="margin-bottom:12px">
-                <span class="ap-eyebrow">独立影子控制与档位</span>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="ap-hero-top">
+                <span class="ap-eyebrow">运行与风险档位</span>
                 <span class="mono muted" style="font-size:12px">1R ≈ ${fmtUsd(oneR, 0)}</span>
               </div>
-              <div class="ap-tier-pills" id="sq-tier-chips" style="margin-bottom:10px">
+              <div class="ap-seg full">
+                <button type="button" id="sq-side-mode-live" class="${isLive ? "active-live" : ""}">币安实盘</button>
+                <button type="button" id="sq-side-mode-shadow" class="${!isLive ? "active-shadow" : ""}">影子模拟</button>
+              </div>
+              <div class="ap-tier-pills" id="sq-tier-chips">
                 ${presets
                   .map(
                     (p) => `
@@ -440,13 +466,13 @@ export function createSqueezeView() {
                   )
                   .join("")}
               </div>
-              <div class="muted" style="font-size:12px;line-height:1.45">
-                独立卫星账本 · 零单向持仓串仓阻塞 · 与主策略 V2.5 相关性仅 0.02
-              </div>
+            </div>
+            <div class="muted" style="font-size:11.5px;line-height:1.45">
+              ${isLive ? "同账户安全隔离 · starsq_ 独立止损 · 跨引擎同币互斥" : "独立卫星账本 · 切换实盘自动启用 starsq_ 同账户互斥保护"}
             </div>
             <div class="ap-action-row">
-              <button type="button" class="pm-btn ${d.running ? "dark" : "primary"} sm" style="flex:1" id="sq-btn-toggle">
-                ${d.running ? "运行中 · 暂停" : "启动轧空影子"}
+              <button type="button" class="pm-btn ${d.running ? "dark" : isLive ? "pos" : "primary"} sm" style="flex:1" id="sq-btn-toggle">
+                ${d.running ? "运行中 · 暂停" : isLive ? "启动轧空实盘" : "启动轧空影子"}
               </button>
               <button type="button" class="pm-btn sm" id="sq-btn-step">扫描</button>
               <button type="button" class="pm-btn danger sm" id="sq-btn-flatten">全平</button>
@@ -553,10 +579,13 @@ export function createSqueezeView() {
     });
 
     document.getElementById("sq-bn-retry")?.addEventListener("click", () => runAction("/api/squeeze/step", {}, "扫描完成"));
+    document.getElementById("sq-side-mode-live")?.addEventListener("click", () => switchMode("live"));
+    document.getElementById("sq-side-mode-shadow")?.addEventListener("click", () => switchMode("shadow"));
     document.getElementById("sq-btn-step")?.addEventListener("click", () => runAction("/api/squeeze/step", {}, "扫描完成"));
     document.getElementById("sq-btn-toggle")?.addEventListener("click", () => {
       const next = !data.running;
-      runAction(next ? "/api/squeeze/start" : "/api/squeeze/stop", {}, next ? "轧空影子已启动" : "轧空影子已暂停");
+      const lbl = data.mode === "live" ? "轧空实盘" : "轧空影子";
+      runAction(next ? "/api/squeeze/start" : "/api/squeeze/stop", {}, next ? `${lbl}已启动` : `${lbl}已暂停`);
     });
     document.getElementById("sq-btn-flatten")?.addEventListener("click", triggerFlatten);
 
@@ -581,7 +610,7 @@ export function createSqueezeView() {
     renderLineChart(document.getElementById("sq-chart"), filterRange(pts, range), {
       zeroLine: 0,
       formatY: (v) => fmtSignedUsd(v, 0),
-      formatTip: (v) => `影子盈亏 ${fmtSignedUsd(v)}`,
+      formatTip: (v) => `${isLive ? "纯策略盈亏" : "影子盈亏"} ${fmtSignedUsd(v)}`,
     });
   }
 
@@ -658,11 +687,12 @@ export function createSqueezeView() {
     const cfg = d.config || {};
     const presets = d.tier_presets || [];
 
+    const isLive = d.mode === "live";
     root.innerHTML = `
       <div class="ap-page-head">
         <div>
-          <h1 class="ap-page-title">负费率轧空 · 影子配置</h1>
-          <div class="ap-page-sub">独立卫星影子账本（squeeze_shadow.json）· 仅模拟执行，不触碰实盘账户</div>
+          <h1 class="ap-page-title">负费率轧空 · ${isLive ? "实盘与风控配置" : "影子配置"}</h1>
+          <div class="ap-page-sub">${isLive ? "币安实盘共享账本（squeeze_live.json）· starsq_ 前缀隔离 + 跨引擎同币互斥锁" : "独立影子账本（squeeze_shadow.json）· 可随时一键切换同账户币安实盘"}</div>
         </div>
       </div>
 
@@ -707,7 +737,7 @@ export function createSqueezeView() {
               <button type="button" class="pm-btn sm" id="sq-btn-def">恢复推荐默认</button>
             </div>
             <div class="form-grid">
-              <div class="field"><label>影子本金 (USDT)</label><input id="sq-f-cap" type="number" step="500" min="100" value="${cfg.capital ?? 10000}" /></div>
+              <div class="field"><label>${isLive ? "记账起点本金 (USDT)" : "影子本金 (USDT)"}</label><input id="sq-f-cap" type="number" step="500" min="100" value="${cfg.capital ?? 10000}" /></div>
               <div class="field"><label>单笔风险 1R (%)</label><input id="sq-f-rpt" type="number" step="0.1" min="0.1" max="3" value="${((cfg.risk_per_trade ?? 0.005) * 100).toFixed(2)}" /></div>
               <div class="field"><label>单仓杠杆上限 (x)</label><input id="sq-f-poslev" type="number" step="0.1" min="0.3" max="5" value="${cfg.max_pos_lev ?? 1.0}" /></div>
               <div class="field"><label>总杠杆上限 (x)</label><input id="sq-f-grosslev" type="number" step="0.5" min="0.5" max="10" value="${cfg.max_total_gross_lev ?? 2.5}" /></div>
@@ -737,19 +767,35 @@ export function createSqueezeView() {
 
         <aside class="ap-sticky">
           <div class="ap-card" style="padding:22px 24px">
-            <div class="ap-hero-top" style="margin-bottom:16px">
-              <span class="ap-eyebrow">影子风控试算</span>
-              <span class="pill blue">仅影子模拟</span>
+            <div class="ap-seg full" style="margin-bottom:16px">
+              <button type="button" id="sq-btn-mode-live" class="${isLive ? "active-live" : ""}">币安实盘</button>
+              <button type="button" id="sq-btn-mode-shadow" class="${!isLive ? "active-shadow" : ""}">影子模拟</button>
+            </div>
+            <div class="ap-hero-top" style="margin-bottom:12px">
+              <span class="ap-eyebrow">${isLive ? "实盘风控试算" : "影子风控试算"}</span>
+              <span class="pill ${isLive ? "pos" : "blue"}">${isLive ? "starsq_ 实盘" : "影子模拟"}</span>
             </div>
             <div class="ap-kv-rows" id="sq-sim" style="margin-bottom:20px"></div>
 
             <div style="display:flex;flex-direction:column;gap:8px">
               <button type="button" class="pm-btn primary lg block" id="sq-btn-save">保存配置</button>
               <div class="ap-action-row">
-                <button type="button" class="pm-btn sm" style="flex:1" id="sq-btn-reset">重置影子账本</button>
+                <button type="button" class="pm-btn sm" style="flex:1" id="sq-btn-reset">重置当前账本</button>
                 <button type="button" class="pm-btn danger sm" style="flex:1" id="sq-btn-flat">一键全平</button>
               </div>
             </div>
+          </div>
+
+          <div class="ap-card" style="padding:22px 24px">
+            <div class="ap-hero-top" style="margin-bottom:8px">
+              <h2 class="ap-card-title" style="font-size:15px">币安 API 连接</h2>
+              <span class="pill ${d.api_configured ? "pos" : "warn"}">${d.api_configured ? "已配置" : "未配置"}</span>
+            </div>
+            <div class="ap-card-sub" style="margin-bottom:14px">
+              ${d.api_configured ? `Key: <code>${esc(d.masked_key)}</code>（与主策略共享单账户）` : "请在服务端设置 BINANCE_API_KEY / SECRET"}
+            </div>
+            ${preflightMsg ? `<div class="pm-banner ${preflightOk ? "pos" : "neg"}" style="margin-bottom:12px;padding:9px 12px;font-size:12px"><span>${esc(preflightMsg)}</span></div>` : ""}
+            <button type="button" class="pm-btn sm block" id="sq-btn-preflight">测试币安连接</button>
           </div>
         </aside>
       </div>
@@ -852,10 +898,30 @@ export function createSqueezeView() {
       runAction("/api/squeeze/config", payload, "轧空影子配置已保存");
     });
 
+    document.getElementById("sq-btn-mode-live")?.addEventListener("click", () => switchMode("live"));
+    document.getElementById("sq-btn-mode-shadow")?.addEventListener("click", () => switchMode("shadow"));
+    document.getElementById("sq-btn-preflight")?.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const rep = await apiPost("/api/squeeze/preflight", {});
+        preflightOk = !!rep.ok;
+        preflightMsg = rep.message || (rep.ok ? "连接成功" : "连接失败");
+        showToast(preflightMsg, rep.ok ? "pos" : "neg", 4500);
+        renderSettings();
+      } catch (e) {
+        preflightOk = false;
+        preflightMsg = e.message;
+        renderSettings();
+      } finally {
+        busy = false;
+      }
+    });
+
     document.getElementById("sq-btn-reset")?.addEventListener("click", () => {
       const cap = Math.max(100, Number(document.getElementById("sq-f-cap")?.value) || 10000);
-      if (confirm(`确认以 ${fmtUsd(cap, 0)} 重置负费率轧空影子账本？`)) {
-        runAction("/api/squeeze/reset", { capital: cap }, "轧空影子账本已重置");
+      if (confirm(`确认以 ${fmtUsd(cap, 0)} 重置当前轧空账本？`)) {
+        runAction("/api/squeeze/reset", { capital: cap }, "轧空账本已重置");
       }
     });
 
@@ -889,7 +955,8 @@ export function createSqueezeView() {
     toggleRun() {
       if (!data) return;
       const next = !data.running;
-      runAction(next ? "/api/squeeze/start" : "/api/squeeze/stop", {}, next ? "轧空影子已启动" : "轧空影子已暂停");
+      const lbl = data.mode === "live" ? "轧空实盘" : "轧空影子";
+      runAction(next ? "/api/squeeze/start" : "/api/squeeze/stop", {}, next ? `${lbl}已启动` : `${lbl}已暂停`);
     },
     destroy() {
       if (cdTimer) clearInterval(cdTimer);

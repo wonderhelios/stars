@@ -1,6 +1,6 @@
 //! Async Binance USD-M public market data feed & hourly step loop for Squeeze shadow strategy.
 
-use super::SqueezeState;
+use super::{live_exec, SqueezeState};
 use crate::limitoco::feed::{
     build_binance_http, fapi_base, fetch_24h_qv, fetch_closed_1h_bars, fetch_exchange_universe,
     fetch_funding_history, fetch_premium_marks, MarketDataCache,
@@ -14,7 +14,18 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+#[allow(dead_code)]
 pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: bool) {
+    let empty = HashSet::new();
+    step_once_with_peer_lock(state, state_path, force_scan, &empty).await;
+}
+
+pub async fn step_once_with_peer_lock(
+    state: &mut SqueezeState,
+    state_path: &Path,
+    force_scan: bool,
+    peer_blocked: &HashSet<String>,
+) {
     let started = Instant::now();
     let now = now_ms();
     if !state.config.running && !force_scan {
@@ -153,7 +164,22 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
                 v
             };
 
-            if bars_to_run.is_empty() {
+            if state.config.mode == "live" {
+                live_exec::step_live_hourly(
+                    state,
+                    &client,
+                    &base,
+                    latest_closed_bar_ts,
+                    &bars_by_sym,
+                    &funding_by_sym,
+                    &cache.eligible,
+                    &cache.filters,
+                    &mark_prices,
+                    peer_blocked,
+                    now,
+                )
+                .await?;
+            } else if bars_to_run.is_empty() {
                 // Re-evaluate latest bar preview without entering new trades
                 state.process_closed_bar_with_opts(
                     latest_closed_bar_ts,
@@ -194,14 +220,19 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
                 }
                 state.process_intrabar_marks(&mark_prices, now);
             }
+        } else if state.config.mode == "live" {
+            let cache = MarketDataCache::load(&cache_path);
+            live_exec::step_live_intrabar(state, &client, &base, &cache.filters, &mark_prices, now).await?;
         } else {
             state.process_intrabar_marks(&mark_prices, now);
         }
 
         state.last_error = None;
         state.running = state.config.running;
+        state.mode = state.config.mode.clone();
+        state.refresh_credential_status();
         state.status_text = if state.config.running {
-            "影子运行中".into()
+            if state.config.mode == "live" { "实盘运行中".into() } else { "影子运行中".into() }
         } else {
             "已暂停（手动扫描完成）".into()
         };
@@ -211,7 +242,11 @@ pub async fn step_once(state: &mut SqueezeState, state_path: &Path, force_scan: 
 
     if let Err(e) = step_res {
         state.last_error = Some(format!("{e}"));
-        state.status_text = "行情连接异常".into();
+        state.status_text = if state.config.mode == "live" {
+            "实盘执行异常".into()
+        } else {
+            "行情连接异常".into()
+        };
         state.log_event(now, "ERROR", "", format!("扫描/执行异常：{e}"));
     }
 

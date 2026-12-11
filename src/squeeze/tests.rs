@@ -137,3 +137,36 @@ fn squeeze_filters_commodities_4h_interval_and_runs_full_ema24_lifecycle() {
     assert!(tr.funding_usd > 0.0, "long must receive positive cashflow from negative funding");
     assert!(st.cooldowns.contains_key("SOLUSDT"));
 }
+
+#[test]
+fn squeeze_client_oid_prefix_is_disjoint_from_limitoco_and_pure_curve_is_immune() {
+    use crate::limitoco::binance::{
+        make_client_oid, make_client_oid_with_prefix, CLIENT_OID_PREFIX, SQUEEZE_CLIENT_OID_PREFIX,
+    };
+
+    let lo_id = make_client_oid("sl", "B", "SOLUSDT", 1_750_000_000_000);
+    let sq_id = make_client_oid_with_prefix(SQUEEZE_CLIENT_OID_PREFIX, "sl", "sq", "SOLUSDT", 1_750_000_000_000);
+    assert!(lo_id.starts_with(CLIENT_OID_PREFIX));
+    assert!(sq_id.starts_with(SQUEEZE_CLIENT_OID_PREFIX));
+    assert!(!sq_id.starts_with(CLIENT_OID_PREFIX), "starsq_ MUST NOT match stars_ prefix!");
+    assert!(!lo_id.starts_with(SQUEEZE_CLIENT_OID_PREFIX));
+
+    // Legacy squeeze_shadow.json without `mode` / `pure_strategy_curve` defaults cleanly to shadow
+    let legacy_cfg: SqueezeConfig = serde_json::from_str(r#"{"capital":2000,"top_n_liquid":150}"#).unwrap();
+    assert_eq!(legacy_cfg.mode, "shadow");
+    assert_eq!(legacy_cfg.top_n_liquid, 150);
+
+    // Live Squeeze pure-strategy curve ignores external Binance balance / Limit-OCO PnL shifts
+    let t0 = 1_750_000_000_000i64;
+    let mut cfg = SqueezeConfig::default();
+    cfg.mode = "live".into();
+    cfg.capital = 15_000.0;
+    let mut st = SqueezeState::new_with_config(cfg, t0);
+    st.last_live_sync_ms = t0 + HOUR_MS;
+    st.equity = 14_000.0; // e.g. Limit-OCO or withdrawal changed exchange equity by -$1,000
+    st.realized_pnl = 250.0;
+    st.recompute_stats(&HashMap::new(), t0 + 2 * HOUR_MS, true);
+    assert!((st.pnl - 250.0).abs() < 1e-6);
+    assert!((st.strategy_equity() - 15_250.0).abs() < 1e-6);
+    assert!((st.history.last().unwrap().1 - 15_250.0).abs() < 1e-6);
+}

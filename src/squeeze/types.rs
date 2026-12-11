@@ -89,6 +89,8 @@ pub fn squeeze_tier_presets() -> Vec<SqueezeTierPreset> {
     ]
 }
 
+fn d_mode() -> String { "shadow".into() }
+fn d_margin_mode() -> String { "全仓 · 单向".into() }
 fn d_capital() -> f64 { 10_000.0 }
 fn d_tier() -> String { "0.5x-T80".into() }
 fn d_rpt() -> f64 { 0.005 }
@@ -114,6 +116,9 @@ fn d_exit_cost_bps() -> f64 { 8.0 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SqueezeConfig {
+    /// Execution mode: `"shadow"` (paper ledger) or `"live"` (real Binance USD-M Futures orders with `starsq_` prefix).
+    #[serde(default = "d_mode")]
+    pub mode: String,
     #[serde(default)]
     pub running: bool,
     #[serde(default = "d_capital")]
@@ -174,6 +179,7 @@ pub struct SqueezeConfig {
 impl Default for SqueezeConfig {
     fn default() -> Self {
         Self {
+            mode: d_mode(),
             running: false,
             capital: d_capital(),
             risk_tier: d_tier(),
@@ -224,6 +230,11 @@ impl SqueezeConfig {
     }
 
     pub fn sanitize(&mut self) {
+        self.mode = if self.mode.trim().eq_ignore_ascii_case("live") {
+            "live".into()
+        } else {
+            "shadow".into()
+        };
         self.capital = self.capital.clamp(100.0, 100_000_000.0);
         self.risk_per_trade = self.risk_per_trade.clamp(0.001, 0.03);
         self.max_pos_lev = self.max_pos_lev.clamp(0.3, 5.0);
@@ -304,6 +315,10 @@ pub struct SqueezePosition {
     pub entry_vol_ratio: f64,
     pub funding_interval_h: i64,
     pub reason: String,
+    #[serde(default)]
+    pub sl_order_id: Option<i64>,
+    #[serde(default)]
+    pub is_live: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -364,7 +379,18 @@ pub struct SqueezeFunnel {
 pub struct SqueezeState {
     pub strategy: String,
     pub version: String,
+    #[serde(default = "d_mode")]
     pub mode: String,
+    #[serde(default)]
+    pub api_configured: bool,
+    #[serde(default)]
+    pub masked_key: String,
+    #[serde(default)]
+    pub available_balance: f64,
+    #[serde(default = "d_margin_mode")]
+    pub margin_mode: String,
+    #[serde(default)]
+    pub last_live_sync_ms: i64,
     pub running: bool,
     pub status_text: String,
     pub capital: f64,
@@ -401,8 +427,10 @@ pub struct SqueezeState {
     pub universe: SqueezeUniverseInfo,
     pub positions: BTreeMap<String, SqueezePosition>,
     pub cooldowns: BTreeMap<String, i64>,
-    /// `[ts_ms, equity, gross_leverage]`
+    /// `[ts_ms, equity, gross_leverage]` (live mode tracks pure-strategy equity `capital + strategy_pnl`)
     pub history: Vec<(i64, f64, f64)>,
+    #[serde(default)]
+    pub pure_strategy_curve: bool,
     pub trades: Vec<SqueezeClosedTrade>,
     pub events: Vec<SqueezeEvent>,
     pub funnel: SqueezeFunnel,
@@ -424,9 +452,18 @@ impl SqueezeState {
         let mut st = Self {
             strategy: SQUEEZE_STRATEGY_ID.into(),
             version: SQUEEZE_VERSION.into(),
-            mode: "shadow".into(),
+            mode: cfg.mode.clone(),
+            api_configured: false,
+            masked_key: String::new(),
+            available_balance: cap,
+            margin_mode: d_margin_mode(),
+            last_live_sync_ms: 0,
             running: cfg.running,
-            status_text: if cfg.running { "影子运行中".into() } else { "待启动".into() },
+            status_text: if cfg.running {
+                if cfg.mode == "live" { "实盘运行中".into() } else { "影子运行中".into() }
+            } else {
+                "待启动".into()
+            },
             capital: cap,
             cash: cap,
             equity: cap,
@@ -461,18 +498,21 @@ impl SqueezeState {
             positions: BTreeMap::new(),
             cooldowns: BTreeMap::new(),
             history: vec![(ts, cap, 0.0)],
+            pure_strategy_curve: true,
             trades: Vec::new(),
             events: Vec::new(),
             funnel: SqueezeFunnel::default(),
             config: cfg.clone(),
             tier_presets: squeeze_tier_presets(),
         };
+        st.refresh_credential_status();
         st.log_event(
             ts,
             "INIT",
             "",
             format!(
-                "初始化负费率轧空影子引擎 · 本金 ${:.0} · 档位 {} ({:.1}%R) · Top-{} (>=${:.0}M) · 费率≤{:.2}bp · {}",
+                "初始化负费率轧空引擎 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R) · Top-{} (>=${:.0}M) · 费率≤{:.2}bp · {}",
+                if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0,
@@ -485,15 +525,123 @@ impl SqueezeState {
         st
     }
 
+    pub fn refresh_credential_status(&mut self) {
+        if let Some(c) = crate::limitoco::BinanceCredentials::from_env() {
+            self.api_configured = true;
+            self.masked_key = c.masked_key();
+        } else {
+            self.api_configured = false;
+            self.masked_key.clear();
+        }
+    }
+
+    pub fn strategy_open_net_pnl(&self) -> f64 {
+        self.positions
+            .values()
+            .map(|p| p.unreal_pnl - p.fee_usd + p.funding_usd)
+            .sum()
+    }
+
+    pub fn strategy_pnl(&self) -> f64 {
+        self.realized_pnl + self.strategy_open_net_pnl()
+    }
+
+    pub fn strategy_equity(&self) -> f64 {
+        self.capital + self.strategy_pnl()
+    }
+
+    pub fn curve_equity(&self) -> f64 {
+        if self.mode == "live" {
+            self.strategy_equity()
+        } else {
+            self.equity
+        }
+    }
+
+    pub fn rebuild_pure_strategy_curve(&mut self) {
+        let cap = self.capital.max(1e-9);
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let round3 = |v: f64| (v * 1000.0).round() / 1000.0;
+
+        let mut sorted_trades: Vec<&SqueezeClosedTrade> = self.trades.iter().collect();
+        sorted_trades.sort_by_key(|t| (t.exit_ts, t.entry_ts));
+
+        let trades_sum: f64 = sorted_trades.iter().map(|t| t.net_pnl).sum();
+        let archived_base = self.realized_pnl - trades_sum;
+        let start_ts = self.started_at.min(
+            sorted_trades
+                .first()
+                .map(|t| t.entry_ts)
+                .unwrap_or(self.started_at),
+        );
+
+        let mut hist: Vec<(i64, f64, f64)> = Vec::with_capacity(sorted_trades.len() + 2);
+        hist.push((start_ts, round2(cap + archived_base), 0.0));
+
+        let mut cum = archived_base;
+        for t in sorted_trades {
+            cum += t.net_pnl;
+            let eq = round2(cap + cum);
+            if let Some(last) = hist.last_mut() {
+                if t.exit_ts <= last.0 {
+                    last.1 = eq;
+                    continue;
+                }
+            }
+            hist.push((t.exit_ts, eq, 0.0));
+        }
+
+        let strat_pnl = self.strategy_pnl();
+        let strat_eq = cap + strat_pnl;
+        let tip_ts = self.last_update.max(hist.last().map(|x| x.0).unwrap_or(start_ts));
+        let tip_pt = (tip_ts, round2(strat_eq), round3(self.gross_leverage));
+        if let Some(last) = hist.last_mut() {
+            if tip_ts <= last.0 {
+                *last = tip_pt;
+            } else {
+                hist.push(tip_pt);
+            }
+        }
+
+        let mut peak = cap;
+        let mut max_dd = 0.0f64;
+        for &(_, eq, _) in &hist {
+            if eq > peak {
+                peak = eq;
+            }
+            if peak > 0.0 {
+                let dd = (peak - eq) / peak * 100.0;
+                if dd > max_dd {
+                    max_dd = dd;
+                }
+            }
+        }
+
+        self.history = hist;
+        self.peak_equity = peak;
+        self.max_dd_pct = max_dd;
+        self.unrealized_pnl = self.positions.values().map(|p| p.unreal_pnl).sum();
+        self.pnl = strat_pnl;
+        self.pnl_pct = strat_pnl / cap * 100.0;
+        self.pure_strategy_curve = true;
+    }
+
     pub fn load(path: &Path) -> Self {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(mut st) = serde_json::from_slice::<Self>(&bytes) {
                 st.config.sanitize();
                 st.version = SQUEEZE_VERSION.into();
                 st.strategy = SQUEEZE_STRATEGY_ID.into();
-                st.mode = "shadow".into();
+                st.mode = st.config.mode.clone();
+                st.margin_mode = d_margin_mode();
                 st.tier_presets = squeeze_tier_presets();
                 st.running = st.config.running;
+                if st.mode == "live" && !st.pure_strategy_curve {
+                    st.rebuild_pure_strategy_curve();
+                } else {
+                    st.pure_strategy_curve = true;
+                }
+                st.refresh_credential_status();
                 return st;
             }
         }
@@ -513,9 +661,15 @@ impl SqueezeState {
 
     pub fn sync_config(&mut self, mut cfg: SqueezeConfig, ts: i64) {
         cfg.sanitize();
+        self.mode = cfg.mode.clone();
         self.running = cfg.running;
-        self.status_text = if cfg.running { "影子运行中".into() } else { "已暂停".into() };
+        self.status_text = if cfg.running {
+            if cfg.mode == "live" { "实盘运行中".into() } else { "影子运行中".into() }
+        } else {
+            "已暂停".into()
+        };
         self.config = cfg;
+        self.refresh_credential_status();
         self.tier_presets = squeeze_tier_presets();
         self.last_update = ts;
     }

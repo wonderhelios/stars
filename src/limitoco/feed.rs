@@ -325,11 +325,23 @@ pub(crate) async fn fetch_funding_history(
     Ok(out)
 }
 
-/// 推进一步影子引擎（由后台 tokio 定时任务或前端手动点击「启动/立即扫描」调用）。
+#[allow(dead_code)]
 pub async fn step_once(
     state: &mut LimitOcoState,
     state_path: &Path,
     force_scan: bool,
+) {
+    let empty = HashSet::new();
+    step_once_with_peer_lock(state, state_path, force_scan, &empty).await;
+}
+
+/// 推进一步主策略引擎（由后台 tokio 定时任务或前端手动点击「启动/立即扫描」调用），
+/// `peer_blocked` 为同账户并行的轧空实盘已持有标的集合，避免单向持仓串仓。
+pub async fn step_once_with_peer_lock(
+    state: &mut LimitOcoState,
+    state_path: &Path,
+    force_scan: bool,
+    peer_blocked: &HashSet<String>,
 ) {
     let started = Instant::now();
     let now = now_ms();
@@ -467,6 +479,7 @@ pub async fn step_once(
                     &cache.eligible,
                     &cache.filters,
                     &mark_prices,
+                    peer_blocked,
                     now,
                 )
                 .await?;

@@ -16,15 +16,15 @@
 
 mod engine;
 mod feed;
-mod types;
+mod live_exec;
+pub(crate) mod types;
 
-pub use feed::step_once;
-pub use types::{squeeze_tier_presets, SqueezeState};
-#[cfg(test)]
-pub use types::SqueezeConfig;
+pub use feed::step_once_with_peer_lock;
+pub use live_exec::flatten_all_live;
+pub use types::{squeeze_tier_presets, SqueezeConfig, SqueezeState};
 
 pub const SQUEEZE_STRATEGY_ID: &str = "binance_neg_funding_squeeze_long_shadow";
-pub const SQUEEZE_VERSION: &str = "v1.0-rust-squeeze-t80-fr075-8h-ema24";
+pub const SQUEEZE_VERSION: &str = "v1.1-rust-squeeze-dual-starsq-mutex";
 
 #[cfg(test)]
 mod tests;

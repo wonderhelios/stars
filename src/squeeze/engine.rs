@@ -88,18 +88,30 @@ fn compute_squeeze_indicators(
     }
 }
 
+pub(crate) struct SqueezeCandidate {
+    pub score: f64,
+    pub sym: String,
+    pub close_px: f64,
+    pub atr24: f64,
+    pub ema_exit_px: f64,
+    pub fr_bp: f64,
+    pub vol_ratio: f64,
+    pub interval_h: i64,
+}
+
 impl SqueezeState {
-    pub(crate) fn record_closed_trade(
+    pub(crate) fn record_closed_trade_exact(
         &mut self,
         ts_ms: i64,
         pos: &SqueezePosition,
         exit_px: f64,
-        exit_cost_bps: f64,
+        pnl_price: f64,
+        exit_fee: f64,
         reason: &str,
     ) {
-        let pnl_price = pos.qty * (exit_px - pos.entry_px);
-        let exit_fee = pos.qty * exit_px * (exit_cost_bps / 10_000.0);
-        self.cash += pnl_price - exit_fee;
+        if !pos.is_live {
+            self.cash += pnl_price - exit_fee;
+        }
         self.total_fees += exit_fee;
 
         let total_fee = pos.fee_usd + exit_fee;
@@ -179,15 +191,29 @@ impl SqueezeState {
         } else {
             String::new()
         };
+        let mode_tag = if pos.is_live { "轧空实盘多" } else { "轧空多" };
         self.log_event(
             ts_ms,
             reason,
             &pos.symbol,
             format!(
-                "[轧空多] {} {} 平仓 @ {:.6} · {:+.2} USDT ({:+.2}R · 资金费 {:+.2}){}",
+                "[{mode_tag}] {} {} 平仓 @ {:.6} · {:+.2} USDT ({:+.2}R · 资金费 {:+.2}){}",
                 pos.symbol, reason, exit_px, net_pnl, r_mult, pos.funding_usd, slip_note
             ),
         );
+    }
+
+    pub(crate) fn record_closed_trade(
+        &mut self,
+        ts_ms: i64,
+        pos: &SqueezePosition,
+        exit_px: f64,
+        exit_cost_bps: f64,
+        reason: &str,
+    ) {
+        let pnl_price = pos.qty * (exit_px - pos.entry_px);
+        let exit_fee = pos.qty * exit_px * (exit_cost_bps / 10_000.0);
+        self.record_closed_trade_exact(ts_ms, pos, exit_px, pnl_price, exit_fee, reason);
     }
 
     pub fn recompute_stats(
@@ -215,27 +241,37 @@ impl SqueezeState {
             gross_notional += notional;
         }
 
-        let equity = self.cash + unreal;
+        let cap = self.capital.max(1e-9);
+        let prev_unreal = self.unrealized_pnl;
         self.unrealized_pnl = unreal;
-        self.equity = equity;
-        self.pnl = equity - self.capital;
-        self.pnl_pct = if self.capital > 0.0 {
-            self.pnl / self.capital * 100.0
+        self.gross_notional = gross_notional;
+
+        let (equity, curve_eq) = if self.mode == "live" && self.last_live_sync_ms > 0 {
+            let live_eq = (self.equity + (unreal - prev_unreal)).max(0.0);
+            let strat_pnl = self.strategy_pnl();
+            let strat_eq = cap + strat_pnl;
+            self.equity = live_eq;
+            self.pnl = strat_pnl;
+            self.pnl_pct = strat_pnl / cap * 100.0;
+            (live_eq, strat_eq)
         } else {
-            0.0
+            let eq = self.cash + unreal;
+            self.equity = eq;
+            self.pnl = eq - cap;
+            self.pnl_pct = (eq / cap - 1.0) * 100.0;
+            (eq, eq)
         };
-        if equity > self.peak_equity {
-            self.peak_equity = equity;
+        if curve_eq > self.peak_equity {
+            self.peak_equity = curve_eq;
         }
         let dd = if self.peak_equity > 0.0 {
-            (self.peak_equity - equity) / self.peak_equity * 100.0
+            (self.peak_equity - curve_eq) / self.peak_equity * 100.0
         } else {
             0.0
         };
         if dd > self.max_dd_pct {
             self.max_dd_pct = dd;
         }
-        self.gross_notional = gross_notional;
         self.gross_leverage = if equity > 0.0 { gross_notional / equity } else { 0.0 };
 
         let n_trades = self.trades.len();
@@ -274,7 +310,7 @@ impl SqueezeState {
         self.days_elapsed = ((ts_ms - self.started_at) as f64 / (DAY_MS as f64)).max(0.0);
 
         if record_history {
-            self.record_history_point(ts_ms, equity, self.gross_leverage);
+            self.record_history_point(ts_ms, curve_eq, self.gross_leverage);
         }
         equity
     }
@@ -634,6 +670,8 @@ impl SqueezeState {
                             entry_vol_ratio: cand.vol_ratio,
                             funding_interval_h: cand.interval_h,
                             reason: reason.clone(),
+                            sl_order_id: None,
+                            is_live: false,
                         },
                     );
                     self.funnel.entered += 1;
@@ -657,6 +695,209 @@ impl SqueezeState {
 
         self.last_bar_ms = bar_open_ts;
         self.recompute_stats(eval_marks, bar_close_ts, true);
+    }
+
+    /// Strictly causal live closed-bar evaluator:
+    /// updates `universe.preview`, `ema_exit_px`, and `hold_bars` on tracked live positions,
+    /// and returns `(live_exits, entry_candidates)` without touching paper cash.
+    pub(crate) fn scan_closed_bar_live(
+        &mut self,
+        bar_open_ts: i64,
+        bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+        funding_by_sym: &HashMap<String, Vec<(i64, f64)>>,
+        asset_classes: &HashMap<String, String>,
+        allow_new_entries: bool,
+    ) -> (Vec<(String, String)>, Vec<SqueezeCandidate>) {
+        let bar_close_ts = bar_open_ts + HOUR_MS;
+        self.roll_daily_breaker(bar_close_ts);
+
+        let ema_period = self.config.ema_exit_period;
+        let mut ind_map: HashMap<String, (usize, SqueezeIndicators)> = HashMap::new();
+        for (sym, bars) in bars_by_sym {
+            if let Some(idx) = bars.iter().position(|b| b.open_time_ms == bar_open_ts) {
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                let ind = compute_squeeze_indicators(&bars[..=idx], fev, ema_period);
+                ind_map.insert(sym.clone(), (idx, ind));
+            }
+        }
+
+        // 1. Check EMA / TIME exits for open live positions (hard SL stays armed on Binance Algo engine)
+        let mut exits: Vec<(String, String)> = Vec::new();
+        let open_syms: Vec<String> = self.positions.keys().cloned().collect();
+        for sym in open_syms {
+            let Some(bars) = bars_by_sym.get(&sym) else { continue };
+            let Some((idx, ind)) = ind_map.get(&sym) else { continue };
+            let b = &bars[*idx];
+            let ema_val = ind.ema_exit[*idx];
+            if let Some(pos) = self.positions.get_mut(&sym) {
+                pos.ema_exit_px = ema_val;
+                pos.hold_hours = ((bar_close_ts - pos.entry_ts) / HOUR_MS).max(0);
+                pos.hold_bars = pos.hold_hours as usize;
+                if pos.hold_bars >= self.config.ema_min_hold && b.close < ema_val {
+                    exits.push((sym.clone(), format!("EMA{ema_period}")));
+                } else if pos.hold_bars >= pos.max_hold_hours {
+                    exits.push((sym.clone(), "TIME".into()));
+                }
+            }
+        }
+
+        // 2. Build dynamic Top-N crypto-only liquid universe & preview
+        let mut qv_rank: Vec<(f64, String)> = Vec::new();
+        for (sym, (idx, ind)) in &ind_map {
+            let cls = asset_classes.get(sym).map(|s| s.as_str()).unwrap_or("");
+            if cls != "crypto" || is_major_excluded(sym) || *idx < 168 {
+                continue;
+            }
+            let qv7 = ind.avg_daily_qv7[*idx - 1];
+            if qv7 >= self.config.min_daily_vol_usd {
+                qv_rank.push((qv7, sym.clone()));
+            }
+        }
+        qv_rank.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        let top_syms: Vec<String> = qv_rank
+            .iter()
+            .take(self.config.top_n_liquid)
+            .map(|x| x.1.clone())
+            .collect();
+
+        let mut preview_rows: Vec<SqueezeMarketRow> = Vec::new();
+        let mut neg_8h_cnt = 0usize;
+        for (qv7, sym) in qv_rank.iter().take(self.config.top_n_liquid) {
+            if let (Some(bars), Some((idx, ind))) = (bars_by_sym.get(sym), ind_map.get(sym)) {
+                let cl = bars[*idx].close;
+                let ret24 = if *idx >= 24 && bars[*idx - 24].close > 0.0 {
+                    (cl / bars[*idx - 24].close - 1.0) * 100.0
+                } else {
+                    0.0
+                };
+                let prev_hi168 = bars[(*idx - 168)..*idx]
+                    .iter()
+                    .map(|b| b.high)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let dist_hi = if prev_hi168 > 0.0 {
+                    (cl / prev_hi168 - 1.0) * 100.0
+                } else {
+                    0.0
+                };
+                let fr_bp = ind.last_funding[*idx] * 10_000.0;
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                let int_h = causal_funding_interval_hours(fev, bar_close_ts).unwrap_or(0);
+                let qual_f = fr_bp <= self.config.max_funding_bp
+                    && (!self.config.only_8h_funding || int_h >= 7);
+                if qual_f {
+                    neg_8h_cnt += 1;
+                }
+                preview_rows.push(SqueezeMarketRow {
+                    symbol: sym.clone(),
+                    price: cl,
+                    ret24h: ret24,
+                    daily_qv7_m: qv7 / 1e6,
+                    funding_bp: fr_bp,
+                    funding_interval_h: int_h,
+                    dist_to_hi168_pct: dist_hi,
+                    qualifies_funding: qual_f,
+                });
+            }
+        }
+        preview_rows.sort_by(|a, b| {
+            b.qualifies_funding
+                .cmp(&a.qualifies_funding)
+                .then_with(|| a.funding_bp.partial_cmp(&b.funding_bp).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| b.daily_qv7_m.partial_cmp(&a.daily_qv7_m).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        preview_rows.truncate(32);
+
+        self.universe.liquid_count = top_syms.len();
+        self.universe.neg_funding_8h_count = neg_8h_cnt;
+        self.universe.preview = preview_rows;
+
+        if !allow_new_entries {
+            return (exits, Vec::new());
+        }
+        if self.daily_breaker_active {
+            self.funnel.breaker_skipped += 1;
+            return (exits, Vec::new());
+        }
+
+        // 3. Scan fresh 7d negative-funding 8h breakouts
+        let mut cands: Vec<SqueezeCandidate> = Vec::new();
+        for sym in &top_syms {
+            let Some(bars) = bars_by_sym.get(sym) else { continue };
+            let Some((idx, ind)) = ind_map.get(sym) else { continue };
+            let i = *idx;
+            if i < 340 {
+                continue;
+            }
+            self.funnel.bars_scanned += 1;
+
+            let cl = bars[i].close;
+            let prev_cl = bars[i - 1].close;
+            let atr = ind.atr24[i];
+            let qv = bars[i].quote_volume;
+            let avg_qv = ind.avg_qv24[i - 1];
+            if cl <= 0.0 || prev_cl <= 0.0 || atr <= 0.0 || avg_qv <= 0.0 {
+                continue;
+            }
+            if self.config.min_bar_qv_usd > 0.0 && qv < self.config.min_bar_qv_usd {
+                continue;
+            }
+
+            let prev_hi = bars[(i - 168)..i]
+                .iter()
+                .map(|b| b.high)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if !(cl > prev_hi && prev_cl <= prev_hi) {
+                continue;
+            }
+            self.funnel.raw_breakout += 1;
+
+            let vr = qv / avg_qv;
+            if vr < self.config.vol_mult {
+                self.funnel.vol_blocked += 1;
+                continue;
+            }
+            if self.config.req_above_e168 && cl <= ind.ema168[i] {
+                self.funnel.trend_blocked += 1;
+                continue;
+            }
+
+            let fr_bp = ind.last_funding[i] * 10_000.0;
+            if fr_bp > self.config.max_funding_bp {
+                self.funnel.fund_blocked += 1;
+                continue;
+            }
+
+            let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+            let interval_h = causal_funding_interval_hours(fev, bar_close_ts).unwrap_or(0);
+            if self.config.only_8h_funding && interval_h < 7 {
+                self.funnel.interval_blocked += 1;
+                continue;
+            }
+
+            cands.push(SqueezeCandidate {
+                score: (-fr_bp) + vr,
+                sym: sym.clone(),
+                close_px: cl,
+                atr24: atr,
+                ema_exit_px: ind.ema_exit[i],
+                fr_bp,
+                vol_ratio: vr,
+                interval_h,
+            });
+        }
+
+        cands.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.sym.cmp(&b.sym))
+        });
+
+        (exits, cands)
     }
 
     pub fn flatten_all(&mut self, mark_prices: &HashMap<String, f64>, ts_ms: i64) -> usize {

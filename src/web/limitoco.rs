@@ -345,16 +345,17 @@ pub(super) async fn limitoco_start(State(state): State<AppState>) -> Response {
             "",
             "",
             if is_live {
-                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.5)".into()
+                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.6)".into()
             } else {
-                "启动 Limit-OCO V2.5 影子引擎".into()
+                "启动 Limit-OCO V2.6 影子引擎".into()
             },
         );
         let p = state.active_path(&guard.config.mode);
         let _ = guard.save(&p);
         (guard.clone(), p)
     };
-    crate::limitoco::step_once(&mut snapshot, &active_path, true).await;
+    let peer_syms = state.squeeze_live_symbols().await;
+    crate::limitoco::step_once_with_peer_lock(&mut snapshot, &active_path, true, &peer_syms).await;
     let mut guard = state.limitoco.lock().await;
     *guard = snapshot;
     let _ = guard.save(&active_path);
@@ -386,7 +387,8 @@ pub(super) async fn limitoco_step(State(state): State<AppState>) -> Response {
         let guard = state.limitoco.lock().await;
         (guard.clone(), state.active_path(&guard.config.mode))
     };
-    crate::limitoco::step_once(&mut snapshot, &active_path, true).await;
+    let peer_syms = state.squeeze_live_symbols().await;
+    crate::limitoco::step_once_with_peer_lock(&mut snapshot, &active_path, true, &peer_syms).await;
     let mut guard = state.limitoco.lock().await;
     if guard.started_at == snapshot.started_at && guard.config.mode == snapshot.config.mode {
         *guard = snapshot;
