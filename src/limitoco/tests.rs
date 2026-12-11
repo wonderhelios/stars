@@ -2305,4 +2305,68 @@ mod tests {
         assert_eq!(loaded.sleeve_stats["D"].max, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn migrate_legacy_squeeze_transfers_live_woousdt_position_idempotently() {
+        let t0 = 1_796_961_635_797i64;
+        let mut lcfg = LimitOcoConfig::default();
+        lcfg.mode = "live".into();
+        lcfg.capital = 14_750.0;
+        let mut st = LimitOcoState::new_with_config(lcfg, t0 - HOUR_MS);
+        st.last_live_sync_ms = t0;
+        st.equity = 14_741.19;
+
+        let mut scfg = crate::squeeze::SqueezeConfig::default();
+        scfg.mode = "live".into();
+        scfg.running = true;
+        let mut sq = crate::squeeze::SqueezeState::new_with_config(scfg, t0 - HOUR_MS);
+        sq.positions.insert(
+            "WOOUSDT".into(),
+            crate::squeeze::types::SqueezePosition {
+                symbol: "WOOUSDT".into(),
+                side: 1,
+                entry_ts: t0,
+                last_fund_ts: 1_796_961_600_000,
+                entry_px: 0.01423,
+                mark_px: 0.01436912,
+                ema_exit_px: 0.01252076,
+                qty: 40_999.0,
+                notional: 589.12,
+                risk_usd: 73.70,
+                sl_px: 0.012405,
+                sl_pct: 0.12657467,
+                max_hold_hours: 168,
+                hold_bars: 0,
+                hold_hours: 0,
+                fee_usd: 0.4658,
+                funding_usd: 0.0,
+                unreal_pnl: 5.70,
+                unreal_r: 0.077,
+                peak_r: 0.61,
+                entry_funding_bp: -9.9341,
+                entry_vol_ratio: 6.58,
+                funding_interval_h: 8,
+                reason: "7d突破 · 量比6.6x · 费率-9.93bp (8h结算)".into(),
+                sl_order_id: Some(2000001848188172),
+                is_live: true,
+            },
+        );
+
+        let (p_n, t_n) = st.migrate_legacy_squeeze(&mut sq, t0 + 60_000);
+        assert_eq!((p_n, t_n), (1, 0));
+        assert!(sq.positions.is_empty());
+        assert!(!sq.config.running);
+        let woo = st.positions.get("WOOUSDT").expect("WOOUSDT must be migrated to Sleeve D");
+        assert_eq!(woo.sleeve, "D");
+        assert!(woo.is_ema_trailing());
+        assert_eq!(woo.ema_exit_period, 18);
+        assert_eq!(woo.ema_min_hold, 6);
+        assert_eq!(woo.sl_order_id, Some(2000001848188172));
+        assert_eq!(woo.tp_order_id, None);
+        assert!((woo.sl_pct - 12.657467).abs() < 1e-4);
+        assert_eq!(st.sleeve_stats["D"].open, 1);
+
+        // Second invocation is a strict no-op
+        assert_eq!(st.migrate_legacy_squeeze(&mut sq, t0 + 120_000), (0, 0));
+    }
 }

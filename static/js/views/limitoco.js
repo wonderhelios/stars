@@ -596,10 +596,10 @@ export function createLimitOcoView() {
         <!-- Row 2: Apple 3-Card Bento Strip (Controls · Market & Risk · Sleeves) -->
         <section class="ap-bento-3">
           <div class="ap-bento-card">
-            <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;flex-direction:column;gap:8px">
               <div class="ap-hero-top">
                 <span class="ap-eyebrow">运行与风险档位</span>
-                <span class="mono muted" style="font-size:12px">1R ≈ ${fmtUsd(oneR, 0)} · D ${fmtUsd(dOneR, 0)}</span>
+                <span class="mono muted" style="font-size:12px">${esc(cfg.risk_tier || "1.0x")} 档</span>
               </div>
               <div class="ap-seg full">
                 <button type="button" id="side-mode-live" class="${isLive ? "active-live" : ""}">币安实盘</button>
@@ -612,6 +612,14 @@ export function createLimitOcoView() {
               </div>
             </div>
             <div class="ap-kv-rows">
+              <div class="ap-kv">
+                <span class="k">A-C 风险 / 单笔 1R</span>
+                <span class="v">${((cfg.risk_per_trade ?? 0.008) * 100).toFixed(1)}% · ${fmtUsd(oneR, 0)}</span>
+              </div>
+              <div class="ap-kv">
+                <span class="k">D 轧空独立 1R</span>
+                <span class="v" style="color:var(--purple)">${((cfg.d_risk_per_trade ?? 0.005) * 100).toFixed(1)}% · ${fmtUsd(dOneR, 0)}</span>
+              </div>
               <div class="ap-kv">
                 <span class="k">单仓 / 总杠杆上限</span>
                 <span class="v">${fmtNum(cfg.max_pos_lev ?? 1.5, 1)}x / ${fmtNum(cfg.max_total_gross_lev ?? 4.5, 1)}x</span>
@@ -631,7 +639,7 @@ export function createLimitOcoView() {
           </div>
 
           <div class="ap-bento-card">
-            <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;flex-direction:column;gap:8px">
               <div class="ap-hero-top">
                 <span class="ap-eyebrow">市场体制与实时风控</span>
                 <span class="mono muted" style="font-size:12px">Top-${uni.liquid_count || 80} / D-${cfg.d_top_n_liquid || 150}</span>
@@ -648,8 +656,12 @@ export function createLimitOcoView() {
                 <span class="v">${btc.ema168 ? fmtUsd(btc.ema168, 0) : "—"} / ${btc.ema336 ? fmtUsd(btc.ema336, 0) : "—"}</span>
               </div>
               <div class="ap-kv">
-                <span class="k">当前杠杆 / 槽位</span>
-                <span class="v">${fmtNum(d.gross_leverage, 2)}x · A-C ${abcOpen}/${cfg.max_total_positions || 5} · D ${dOpen}/${cfg.sleeve_d_max_pos || 2}</span>
+                <span class="k">当前杠杆 / 净敞口</span>
+                <span class="v">${fmtNum(d.gross_leverage, 2)}x · ${fmtSignedUsd(d.net_notional, 0)}</span>
+              </div>
+              <div class="ap-kv">
+                <span class="k">并发槽位 (A-C / D)</span>
+                <span class="v">${abcOpen}/${cfg.max_total_positions || 5} 仓 · <b style="color:var(--purple)">${dOpen}/${cfg.sleeve_d_max_pos || 2} 仓</b></span>
               </div>
               <div class="ap-kv">
                 <span class="k">今日盈亏 / 熔断</span>
@@ -662,14 +674,14 @@ export function createLimitOcoView() {
             </div>
           </div>
 
-          <div class="ap-bento-card" style="gap:9px">
+          <div class="ap-bento-card" style="gap:8px">
             <div class="ap-hero-top">
               <span class="ap-eyebrow">四策略引擎 V3.0</span>
               <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
                 ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
               </button>
             </div>
-            <div style="display:flex;flex-direction:column;gap:6px">
+            <div style="display:flex;flex-direction:column;gap:5px">
               <div class="ap-sleeve-row">
                 <div class="ap-sleeve-top">
                   <span class="ap-sleeve-name">策略 A · 7d 突破</span>

@@ -1382,5 +1382,171 @@ impl LimitOcoState {
             }
         }
     }
+
+    /// Idempotently absorb open positions, closed trades, and active cooldowns from a legacy
+    /// standalone `SqueezeState` of the same execution mode (`live` -> `live`, `shadow` -> `shadow`)
+    /// into unified Sleeve `"D"`. Clears migrated items from `sq` and pauses `sq` so subsequent
+    /// restarts are a strict no-op.
+    pub fn migrate_legacy_squeeze(
+        &mut self,
+        sq: &mut crate::squeeze::SqueezeState,
+        ts_ms: i64,
+    ) -> (usize, usize) {
+        if self.config.mode != sq.config.mode {
+            return (0, 0);
+        }
+        let mut pos_n = 0usize;
+        let mut tr_n = 0usize;
+
+        let legacy_positions = std::mem::take(&mut sq.positions);
+        for (sym, spos) in legacy_positions {
+            if self.positions.contains_key(&sym) {
+                continue;
+            }
+            let sl_pct = if spos.sl_pct <= 1.0 {
+                spos.sl_pct * 100.0
+            } else {
+                spos.sl_pct
+            };
+            let ema_p = self.config.d_ema_exit_period;
+            let ema_mh = self.config.d_ema_min_hold;
+            let mode_cn = if spos.is_live { "实盘" } else { "影子" };
+            let sl_id = spos.sl_order_id;
+            let entry_px = spos.entry_px;
+            let ema_px = spos.ema_exit_px;
+            let fee_usd = spos.fee_usd;
+            let funding_usd = spos.funding_usd;
+
+            self.total_fees += fee_usd;
+            self.total_funding += funding_usd;
+            self.positions.insert(
+                sym.clone(),
+                OpenPosition {
+                    sleeve: "D".into(),
+                    symbol: spos.symbol,
+                    asset_class: "crypto".into(),
+                    side: spos.side,
+                    entry_ts: spos.entry_ts,
+                    last_fund_ts: spos.last_fund_ts,
+                    entry_px,
+                    mark_px: spos.mark_px,
+                    qty: spos.qty,
+                    orig_qty: spos.qty,
+                    notional: spos.notional,
+                    risk_usd: spos.risk_usd,
+                    sl_px: spos.sl_px,
+                    tp_px: 0.0,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    tp1_qty: spos.qty,
+                    tp2_qty: 0.0,
+                    sl_pct,
+                    tp_pct: 0.0,
+                    max_hold_bars: spos.max_hold_hours,
+                    max_hold_hours: spos.max_hold_hours,
+                    hold_bars: spos.hold_bars,
+                    hold_hours: spos.hold_hours,
+                    fee_usd,
+                    funding_usd,
+                    unreal_pnl: spos.unreal_pnl,
+                    unreal_r: spos.unreal_r,
+                    progress_pct: 0.0,
+                    reason: spos.reason,
+                    sl_order_id: sl_id,
+                    tp_order_id: None,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
+                    ema_exit_px: ema_px,
+                    ema_exit_period: ema_p,
+                    ema_min_hold: ema_mh,
+                    is_live: spos.is_live,
+                },
+            );
+            self.log_event(
+                ts_ms,
+                "MIGRATE",
+                &sym,
+                "D",
+                format!(
+                    "[D] 自动接管旧轧空{mode_cn}持仓 {sym} 做多 @ {entry_px:.6} · Algo SL {:?} / EMA{ema_p} {ema_px:.6}",
+                    sl_id
+                ),
+            );
+            pos_n += 1;
+        }
+
+        let legacy_trades = std::mem::take(&mut sq.trades);
+        for strd in legacy_trades {
+            let exists = self.trades.iter().any(|t| {
+                t.symbol == strd.symbol && t.entry_ts == strd.entry_ts && t.exit_ts == strd.exit_ts
+            });
+            if exists {
+                continue;
+            }
+            let sl_pct = if strd.sl_pct <= 1.0 {
+                strd.sl_pct * 100.0
+            } else {
+                strd.sl_pct
+            };
+            self.realized_pnl += strd.net_pnl;
+            self.total_fees += strd.fee_usd;
+            self.total_funding += strd.funding_usd;
+            self.total_slippage_usd += strd.slippage_usd;
+            self.trades.push(ClosedTrade {
+                sleeve: "D".into(),
+                symbol: strd.symbol,
+                side: strd.side,
+                entry_ts: strd.entry_ts,
+                exit_ts: strd.exit_ts,
+                hold_hours: strd.hold_hours,
+                entry_px: strd.entry_px,
+                exit_px: strd.exit_px,
+                sl_px: strd.sl_px,
+                tp_px: 0.0,
+                tp2_px: 0.0,
+                sl_pct,
+                tp_pct: 0.0,
+                qty: strd.qty,
+                notional: strd.notional,
+                risk_usd: strd.risk_usd,
+                net_pnl: strd.net_pnl,
+                r_mult: strd.r_mult,
+                fee_usd: strd.fee_usd,
+                funding_usd: strd.funding_usd,
+                expected_exit_px: strd.expected_exit_px,
+                slippage_usd: strd.slippage_usd,
+                slippage_bps: strd.slippage_bps,
+                reason: strd.reason,
+            });
+            tr_n += 1;
+        }
+
+        let legacy_cds = std::mem::take(&mut sq.cooldowns);
+        for (sym, until) in legacy_cds {
+            if until > ts_ms {
+                let key = format!("D:{sym}");
+                let cur = self.cooldowns.get(&key).copied().unwrap_or(0);
+                if until > cur {
+                    self.cooldowns.insert(key, until);
+                }
+            }
+        }
+
+        if pos_n > 0 || tr_n > 0 {
+            self.trades.sort_by_key(|t| (t.exit_ts, t.entry_ts));
+            sq.config.running = false;
+            sq.running = false;
+            sq.status_text = "已合并至主引擎策略 D".into();
+            self.recompute_stats(&std::collections::HashMap::new(), ts_ms, false);
+            if self.mode == "live" {
+                self.rebuild_pure_strategy_curve();
+            }
+        }
+        (pos_n, tr_n)
+    }
 }
 

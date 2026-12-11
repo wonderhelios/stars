@@ -53,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Prefer persisted live ledger if it was actively left in live mode; otherwise load shadow ledger.
-    let initial_state = if live_path.exists() {
+    let mut initial_state = if live_path.exists() {
         let live_st = limitoco::LimitOcoState::load(&live_path);
         if live_st.config.mode == "live" && live_st.config.running {
             live_st
@@ -63,9 +63,9 @@ async fn main() -> anyhow::Result<()> {
     } else {
         limitoco::LimitOcoState::load(&shadow_path)
     };
-    let initial_squeeze = if squeeze_live_path.exists() {
+    let mut initial_squeeze = if squeeze_live_path.exists() {
         let live_sq = squeeze::SqueezeState::load(&squeeze_live_path);
-        if live_sq.config.mode == "live" && live_sq.config.running {
+        if live_sq.config.mode == "live" && (live_sq.config.running || !live_sq.positions.is_empty()) {
             live_sq
         } else {
             squeeze::SqueezeState::load(&squeeze_path)
@@ -73,6 +73,41 @@ async fn main() -> anyhow::Result<()> {
     } else {
         squeeze::SqueezeState::load(&squeeze_path)
     };
+
+    // One-time idempotent migration: absorb any legacy standalone Squeeze positions/trades
+    // of the matching mode (live->live or shadow->shadow) into unified Sleeve D!
+    let mig_now = limitoco::now_ms();
+    let (mig_pos, mig_tr) = if initial_state.config.mode == "live" && squeeze_live_path.exists() {
+        let mut live_sq = squeeze::SqueezeState::load(&squeeze_live_path);
+        let res = initial_state.migrate_legacy_squeeze(&mut live_sq, mig_now);
+        if res.0 > 0 || res.1 > 0 {
+            let _ = initial_state.save(&live_path);
+            let _ = live_sq.save(&squeeze_live_path);
+            if initial_squeeze.config.mode == "live" {
+                initial_squeeze = live_sq;
+            }
+        }
+        res
+    } else if initial_state.config.mode == "shadow" && squeeze_path.exists() {
+        let mut sh_sq = squeeze::SqueezeState::load(&squeeze_path);
+        let res = initial_state.migrate_legacy_squeeze(&mut sh_sq, mig_now);
+        if res.0 > 0 || res.1 > 0 {
+            let _ = initial_state.save(&shadow_path);
+            let _ = sh_sq.save(&squeeze_path);
+            if initial_squeeze.config.mode == "shadow" {
+                initial_squeeze = sh_sq;
+            }
+        }
+        res
+    } else {
+        (0, 0)
+    };
+    if mig_pos > 0 || mig_tr > 0 {
+        info!(
+            "V3.0 自动迁移旧轧空账本至策略 D ({} 模式): 接管 {} 个持仓、{} 笔历史成交",
+            initial_state.config.mode, mig_pos, mig_tr
+        );
+    }
 
     let mode_tag = initial_state.config.mode.clone();
     let sq_mode_tag = initial_squeeze.config.mode.clone();

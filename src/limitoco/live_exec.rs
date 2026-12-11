@@ -1899,10 +1899,11 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
     let mut canceled = 0usize;
     let mut closed = 0usize;
 
-    // 1. Cancel all `stars_` standard & algo open orders on Binance
+    // 1. Cancel all `stars_` / legacy `starsq_` standard & algo open orders on Binance
     if let Ok(orders) = binance.fetch_open_orders(None).await {
         for o in orders {
             if o.client_order_id.starts_with(CLIENT_OID_PREFIX)
+                || o.client_order_id.starts_with("starsq_")
                 || state.pending.contains_key(&o.symbol)
                 || state.positions.contains_key(&o.symbol)
             {
@@ -1915,6 +1916,7 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
     if let Ok(algos) = binance.fetch_open_algo_orders(None).await {
         for o in algos {
             if o.client_order_id.starts_with(CLIENT_OID_PREFIX)
+                || o.client_order_id.starts_with("starsq_")
                 || state.positions.contains_key(&o.symbol)
             {
                 if binance.cancel_algo_order(o.order_id).await.unwrap_or(false) {
