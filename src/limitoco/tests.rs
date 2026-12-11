@@ -342,6 +342,9 @@ mod tests {
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
             partial_exit_fee: 0.0,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
             is_live: false,
         };
         for k in 1..=5 {
@@ -374,6 +377,8 @@ mod tests {
             atr24: 0.00106,
             funding_rate: 0.00005,
             reason: "test".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
         };
         assert!(!st.place_pending(short_sig.clone(), 1_735_689_600_000, Some(0.0461)));
         assert!(st.pending.is_empty());
@@ -403,6 +408,8 @@ mod tests {
             atr24: 1.4,
             funding_rate: 0.0,
             reason: "test".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
         };
         assert!(!st.place_pending(long_sig, 1_735_689_600_000, Some(99.5)));
         assert!(!st.pending.contains_key("ETHUSDT"));
@@ -429,6 +436,8 @@ mod tests {
             atr24: 0.00106,
             funding_rate: 0.00005,
             reason: "test".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
         };
         // Legitimately placed at 01:00 while mark was 0.04554 (below sell limit)
         assert!(st.place_pending(sig, 1_735_689_600_000, Some(0.04554)));
@@ -478,6 +487,8 @@ mod tests {
             atr24: 4.0,
             funding_rate: 0.0,
             reason: "test_b".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
         };
         // Sleeve A short: limit=100, tp=90 -> stays at 100% (90.0)
         let sig_a = SignalOrder {
@@ -498,6 +509,8 @@ mod tests {
             atr24: 3.0,
             funding_rate: 0.0,
             reason: "test_a".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
         };
         assert!(st.place_pending(sig_b, 1_735_689_600_000, Some(99.0)));
         assert!(st.place_pending(sig_a, 1_735_689_600_000, Some(99.0)));
@@ -686,6 +699,9 @@ mod tests {
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
             partial_exit_fee: 0.0,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
             is_live: true,
         };
         let mk_pend = |sym: &str, slv: &str, score: f64| PendingOrder {
@@ -850,6 +866,9 @@ mod tests {
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
             partial_exit_fee: 0.0,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
             is_live: true,
         };
         let pnl_sl = short_pos.qty * (short_pos.entry_px - 0.0096093);
@@ -949,6 +968,9 @@ mod tests {
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
             partial_exit_fee: 0.0,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
             is_live: true,
         };
         st.total_fees += pos.fee_usd;
@@ -1084,9 +1106,13 @@ mod tests {
             funding_rate: 0.0001,
             label: "空头趋势".into(),
         };
+        let empty_d: Vec<String> = Vec::new();
+        let empty_f: HashMap<String, Vec<(i64, f64)>> = HashMap::new();
         let (rows, ready_n, near_n) = build_candidate_radar(
             &top_liquid,
+            &empty_d,
             &sliced,
+            &empty_f,
             &btc_bear,
             &cfg,
             &open_syms,
@@ -1107,7 +1133,9 @@ mod tests {
         };
         let (rows2, _ready2, near2) = build_candidate_radar(
             &top_liquid,
+            &empty_d,
             &sliced,
+            &empty_f,
             &btc_crash,
             &cfg,
             &open_syms,
@@ -1179,6 +1207,9 @@ mod tests {
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
             partial_exit_fee: 0.0,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
             is_live: true,
         };
         let mk_pend = |sym: &str, side: i8, score: f64| PendingOrder {
@@ -1527,6 +1558,9 @@ mod tests {
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
             partial_exit_fee: 0.0,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
             is_live: true,
         };
         mark_live_tp1_filled(&mut st, &mut pos, 0.94, 500.0, 1_735_693_200_000);
@@ -1657,9 +1691,13 @@ mod tests {
         let top = vec!["BLESSUSDT".to_string()];
         let mut sliced = HashMap::new();
         sliced.insert("BLESSUSDT".to_string(), (b_bars.as_slice(), b_ind, b_idx));
+        let empty_d: Vec<String> = Vec::new();
+        let empty_f: HashMap<String, Vec<(i64, f64)>> = HashMap::new();
         let (radar, ready_n, near_n) = build_candidate_radar(
             &top,
+            &empty_d,
             &sliced,
+            &empty_f,
             &reg_surge,
             &cfg,
             &BTreeMap::new(),
@@ -2047,6 +2085,9 @@ mod tests {
                 tp1_filled_qty: 0.0,
                 partial_realized_pnl: 0.0,
                 partial_exit_fee: 0.0,
+                ema_exit_px: 0.0,
+                ema_exit_period: 0,
+                ema_min_hold: 0,
                 is_live: true,
             },
         );
@@ -2078,6 +2119,190 @@ mod tests {
         assert!((loaded.pnl - 361.0).abs() < 1e-6);
         assert!((loaded.history.last().unwrap().1 - 15_361.0).abs() < 1e-6);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sleeve_d_v30_squeeze_detection_ema18_exit_independent_slots_and_v26_upgrade() {
+        let cfg = LimitOcoConfig::default();
+        assert!(cfg.enabled_d);
+        assert_eq!(cfg.sleeve_d_max_pos, 2);
+        assert!((cfg.d_risk_per_trade - 0.005).abs() < 1e-12);
+        assert_eq!(cfg.d_top_n_liquid, 150);
+        assert!((cfg.d_max_funding_bp - (-0.75)).abs() < 1e-12);
+        assert!(cfg.d_only_8h_funding);
+        assert_eq!(cfg.d_ema_exit_period, 18);
+        assert_eq!(cfg.d_ema_min_hold, 6);
+
+        // Build 380 1h bars: steady uptrend above EMA168, fresh 7d breakout on bar 360 with 3x volume
+        let t0 = 1_750_000_000_000i64 - (1_750_000_000_000i64 % HOUR_MS);
+        let mut closes: Vec<f64> = (0..380)
+            .map(|i| {
+                if i < 360 {
+                    10.0 + (i as f64) * 0.01
+                } else if i == 360 {
+                    14.2 // fresh breakout above 7d high (~13.66)
+                } else if i < 366 {
+                    14.3 // holds above EMA18 during first 5 bars
+                } else {
+                    12.8 // drops cleanly below EMA18 once hold_bars >= 6
+                }
+            })
+            .collect();
+        closes[359] = 13.50;
+        let mut bars = make_bars(&closes, 0.008, 300_000.0, t0); // ~$7.2M/day (> $3M D threshold, < $15M A/B/C threshold!)
+        bars[360].quote_volume = 900_000.0; // 3.0x avg_qv24
+        // Make sure bar 366 doesn't trigger hard SL (SL ~ 14.2 - 3*0.23 ~ 13.5) — use small bar range on 360..366
+        for b in &mut bars[361..370] {
+            b.high = b.close * 1.003;
+            b.low = b.close * 0.997;
+        }
+        // Keep bar 366 above hard SL while strictly below EMA18
+        let break_ts = bars[360].open_time_ms;
+        let break_close = break_ts + HOUR_MS;
+        let fev_8h = vec![
+            (break_close - 16 * HOUR_MS + 3, -0.0002),
+            (break_close - 8 * HOUR_MS + 2, -0.0002),
+            (break_close + 4, -0.0002), // -2.0bp (<= -0.75bp), 8h interval
+        ];
+        let fev_4h = vec![
+            (break_close - 8 * HOUR_MS, -0.0002),
+            (break_close - 4 * HOUR_MS, -0.0002),
+            (break_close, -0.0002), // 4h escalated coin -> MUST be blocked
+        ];
+        let fev_pos = vec![
+            (break_close - 8 * HOUR_MS, 0.0001),
+            (break_close, 0.0001),
+        ];
+
+        let ind_8h = compute_indicators(&bars[..=360], &fev_8h, cfg.split_jump_pct, cfg.split_block_hours);
+        let ind_4h = compute_indicators(&bars[..=360], &fev_4h, cfg.split_jump_pct, cfg.split_block_hours);
+        let ind_pos = compute_indicators(&bars[..=360], &fev_pos, cfg.split_jump_pct, cfg.split_block_hours);
+
+        // 1) Major / commodity exclusion
+        assert_eq!(detect_sleeve_d("BTCUSDT", "crypto", &bars[..=360], &ind_8h, &fev_8h, 360, &cfg).1, "non_crypto");
+        assert_eq!(detect_sleeve_d("ETHUSDT", "crypto", &bars[..=360], &ind_8h, &fev_8h, 360, &cfg).1, "non_crypto");
+        assert_eq!(detect_sleeve_d("XAUUSDT", "commodity", &bars[..=360], &ind_8h, &fev_8h, 360, &cfg).1, "non_crypto");
+
+        // 2) Funding & 8h interval gates
+        assert_eq!(detect_sleeve_d("AXSUSDT", "crypto", &bars[..=360], &ind_pos, &fev_pos, 360, &cfg).1, "d_fund_blocked");
+        assert_eq!(detect_sleeve_d("AXSUSDT", "crypto", &bars[..=360], &ind_4h, &fev_4h, 360, &cfg).1, "d_interval_blocked");
+
+        // 3) Valid 8h negative-funding crypto breakout passes with market entry + EMA18 exit px
+        let (sig_opt, tag) = detect_sleeve_d("AXSUSDT", "crypto", &bars[..=360], &ind_8h, &fev_8h, 360, &cfg);
+        assert_eq!(tag, "ok");
+        let sig = sig_opt.expect("Sleeve D breakout should pass");
+        assert_eq!(sig.sleeve, "D");
+        assert_eq!(sig.side, 1);
+        assert!(sig.is_market_entry);
+        assert_eq!(sig.tp_px, 0.0);
+        assert!(sig.ema_exit_px > 0.0);
+
+        // 4) Full shadow engine lifecycle: enters at market even when A/B/C already holds 5/5 slots!
+        let mut st = LimitOcoState::new_with_config(cfg.clone(), t0);
+        for k in 0..5 {
+            let s = format!("FILL{k}USDT");
+            st.positions.insert(
+                s.clone(),
+                OpenPosition {
+                    sleeve: "A".into(),
+                    symbol: s,
+                    asset_class: "crypto".into(),
+                    side: -1,
+                    entry_ts: t0,
+                    last_fund_ts: t0,
+                    entry_px: 100.0,
+                    mark_px: 100.0,
+                    qty: 1.0,
+                    orig_qty: 1.0,
+                    notional: 100.0,
+                    risk_usd: 10.0,
+                    sl_px: 110.0,
+                    tp_px: 88.0,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    tp1_qty: 1.0,
+                    tp2_qty: 0.0,
+                    sl_pct: 10.0,
+                    tp_pct: 12.0,
+                    max_hold_bars: 168,
+                    max_hold_hours: 168,
+                    hold_bars: 1,
+                    hold_hours: 1,
+                    fee_usd: 0.0,
+                    funding_usd: 0.0,
+                    unreal_pnl: 0.0,
+                    unreal_r: 0.0,
+                    progress_pct: 0.0,
+                    reason: "t".into(),
+                    sl_order_id: None,
+                    tp_order_id: None,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
+                    ema_exit_px: 0.0,
+                    ema_exit_period: 0,
+                    ema_min_hold: 0,
+                    is_live: false,
+                },
+            );
+        }
+
+        let btc_bars = make_bars(&[60_000.0; 380], 0.003, 50_000_000.0, t0);
+        // Set bar 366 close strictly between SL (~13.56) and EMA18 (~14.08) so EMA18 triggers cleanly!
+        let mut bm = HashMap::new();
+        bm.insert("BTCUSDT".into(), btc_bars);
+        // Adjust bar 366 close to 13.85 (above SL ~13.5, below EMA18 ~14.1)
+        bars[366].close = 13.85;
+        bars[366].open = 14.10;
+        bars[366].high = 14.15;
+        bars[366].low = 13.80;
+        bm.insert("AXSUSDT".into(), bars.clone());
+        let mut fm = HashMap::new();
+        fm.insert("AXSUSDT".into(), fev_8h);
+        let mut ac = HashMap::new();
+        ac.insert("BTCUSDT".into(), "crypto".into());
+        ac.insert("AXSUSDT".into(), "crypto".into());
+
+        st.process_closed_bar(bars[360].open_time_ms, &bm, &fm, &ac, None);
+        assert!(st.positions.contains_key("AXSUSDT"), "Sleeve D should open independently of 5/5 A-C slots");
+        let dpos = &st.positions["AXSUSDT"];
+        assert_eq!(dpos.sleeve, "D");
+        assert!(dpos.is_ema_trailing());
+        assert_eq!(dpos.tp_px, 0.0);
+        // Independent 0.5%R sizing ($50 on $10,000), NOT 0.8%R ($80)
+        assert!((dpos.risk_usd - 50.0).abs() < 2.0, "expected ~50 risk_usd, got {}", dpos.risk_usd);
+        assert_eq!(st.funnel.d_entered, 1);
+
+        // Step bars 361..=365 (hold_bars 1..5): stays open
+        for idx in 361..=365 {
+            st.process_closed_bar(bars[idx].open_time_ms, &bm, &fm, &ac, None);
+            assert!(st.positions.contains_key("AXSUSDT"), "should still hold at bar {idx}");
+        }
+        // Step bar 366 (hold_bars == 6 && close < EMA18): MUST close with reason "EMA18"
+        st.process_closed_bar(bars[366].open_time_ms, &bm, &fm, &ac, None);
+        assert!(!st.positions.contains_key("AXSUSDT"));
+        let tr = st.trades.last().expect("expected EMA18 closed trade");
+        assert_eq!(tr.sleeve, "D");
+        assert_eq!(tr.reason, "EMA18");
+
+        // 5) Legacy V2.6 JSON upgrades seamlessly with Sleeve D defaults & sleeve_stats["D"]
+        let legacy_cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live","enabled_c":true}"#).unwrap();
+        assert!(legacy_cfg.enabled_d);
+        assert_eq!(legacy_cfg.sleeve_d_max_pos, 2);
+        assert!((legacy_cfg.d_risk_per_trade - 0.005).abs() < 1e-12);
+        let dir = std::env::temp_dir().join(format!("stars_v30_upgrade_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("legacy_v26.json");
+        let mut v26 = LimitOcoState::new_with_config(cfg, t0);
+        v26.sleeve_stats.remove("D");
+        v26.save(&path).unwrap();
+        let loaded = LimitOcoState::load(&path);
+        assert!(loaded.sleeve_stats.contains_key("D"));
+        assert_eq!(loaded.sleeve_stats["D"].max, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

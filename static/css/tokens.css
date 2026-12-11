@@ -38,6 +38,10 @@
   --warn-bg: rgba(255, 159, 10, 0.13);
   --warn-bd: rgba(255, 159, 10, 0.28);
 
+  --purple: #bf5af2;
+  --purple-bg: rgba(191, 90, 242, 0.14);
+  --purple-bd: rgba(191, 90, 242, 0.30);
+
   --btn-sec-bg: rgba(255, 255, 255, 0.09);
   --btn-sec-hover: rgba(255, 255, 255, 0.15);
   --seg-active-bg: #27272a;
@@ -99,6 +103,10 @@
   --warn: #b4690e;
   --warn-bg: rgba(245, 158, 11, 0.12);
   --warn-bd: rgba(245, 158, 11, 0.25);
+
+  --purple: #8944ab;
+  --purple-bg: rgba(137, 68, 171, 0.11);
+  --purple-bd: rgba(137, 68, 171, 0.24);
 
   --btn-sec-bg: rgba(0, 0, 0, 0.055);
   --btn-sec-hover: rgba(0, 0, 0, 0.10);

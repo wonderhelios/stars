@@ -132,6 +132,12 @@ mod web_tests {
                             "c_limit_atr": 0.75,
                             "c_tp_rr": 0.50,
                             "enabled_c": true,
+                            "enabled_d": true,
+                            "sleeve_d_max_pos": 2,
+                            "d_risk_per_trade": 0.005,
+                            "d_top_n_liquid": 150,
+                            "d_max_funding_bp": -0.75,
+                            "d_ema_exit_period": 18,
                             "max_total_positions": 6
                         })
                         .to_string(),
@@ -160,6 +166,12 @@ mod web_tests {
         assert_eq!(sv["config"]["c_rsi2_max"], 10.0);
         assert_eq!(sv["config"]["c_limit_atr"], 0.75);
         assert_eq!(sv["config"]["c_tp_rr"], 0.5);
+        assert_eq!(sv["config"]["enabled_d"], true);
+        assert_eq!(sv["config"]["sleeve_d_max_pos"], 2);
+        assert_eq!(sv["config"]["d_risk_per_trade"], 0.005);
+        assert_eq!(sv["config"]["d_top_n_liquid"], 150);
+        assert_eq!(sv["config"]["d_max_funding_bp"], -0.75);
+        assert_eq!(sv["config"]["d_ema_exit_period"], 18);
 
         let flat = app
             .clone()
@@ -315,6 +327,9 @@ mod web_tests {
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,
                     partial_exit_fee: 0.0,
+                    ema_exit_px: 0.0,
+                    ema_exit_period: 0,
+                    ema_min_hold: 0,
                     is_live: true,
                 },
             );

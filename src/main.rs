@@ -94,13 +94,12 @@ async fn main() -> anyhow::Result<()> {
     let app = web::router(state);
     let addr = std::env::var("STARS_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    info!("stars Limit-OCO V2.6 (mode={mode_tag}) + Squeeze (mode={sq_mode_tag}) listening on http://{addr}");
+    let _ = sq_mode_tag;
+    info!("stars Limit-OCO V3.0 Unified A+B+C+D (mode={mode_tag}) listening on http://{addr}");
     info!(
-        "limitoco shadow/live: {} | {} || squeeze shadow/live: {} | {}",
+        "limitoco shadow/live: {} | {}",
         shadow_path.display(),
-        live_path.display(),
-        squeeze_path.display(),
-        squeeze_live_path.display()
+        live_path.display()
     );
     axum::serve(listener, app).await?;
     Ok(())

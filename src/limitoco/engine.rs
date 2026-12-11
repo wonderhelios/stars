@@ -2,7 +2,7 @@
 
 use super::signals::{
     build_btc_regime, build_candidate_radar, compute_indicators, detect_sleeve_a, detect_sleeve_b,
-    detect_sleeve_c, SeriesIndicators,
+    detect_sleeve_c, detect_sleeve_d, ema_vec, snap_hour, strict_funding_sum, SeriesIndicators,
 };
 use super::{
     Bar1h, ClosedTrade, LimitOcoState, OpenPosition, PendingOrder, SignalOrder,
@@ -214,7 +214,20 @@ impl LimitOcoState {
             pos.unreal_r = u_pnl / pos.risk_usd.max(1e-9);
             pos.hold_hours = ((ts_ms - pos.entry_ts) / HOUR_MS).max(0);
             let tp_target = pos.effective_tp_target();
-            pos.progress_pct = if pos.side == 1 {
+            pos.progress_pct = if pos.is_ema_trailing() || tp_target <= 0.0 {
+                let r_dist = (pos.entry_px - pos.sl_px).abs().max(1e-12);
+                if pos.side == 1 {
+                    if px >= pos.entry_px {
+                        ((px - pos.entry_px) / (2.0 * r_dist) * 100.0).min(100.0)
+                    } else {
+                        (-((pos.entry_px - px) / r_dist * 100.0)).max(-100.0)
+                    }
+                } else if px <= pos.entry_px {
+                    ((pos.entry_px - px) / (2.0 * r_dist) * 100.0).min(100.0)
+                } else {
+                    (-((px - pos.entry_px) / r_dist * 100.0)).max(-100.0)
+                }
+            } else if pos.side == 1 {
                 if px >= pos.entry_px {
                     ((px - pos.entry_px) / (tp_target - pos.entry_px).max(1e-12) * 100.0).min(100.0)
                 } else {
@@ -311,6 +324,7 @@ impl LimitOcoState {
             ("A", self.config.sleeve_a_max_pos),
             ("B", self.config.sleeve_b_max_pos),
             ("C", self.config.sleeve_c_max_pos),
+            ("D", self.config.sleeve_d_max_pos),
         ] {
             let mut trades_n = 0usize;
             let mut wins_n = 0usize;
@@ -489,17 +503,23 @@ impl LimitOcoState {
             pos.hold_bars += 1;
 
             if let Some(fev) = funding_by_sym.get(&sym) {
-                let f_sum: f64 = fev
-                    .iter()
-                    .filter(|&&(fts, _)| fts > pos.last_fund_ts && fts <= bar_close_ms)
-                    .map(|&(_, r)| r)
-                    .sum();
+                let (f_sum, next_fund_ts) = if pos.is_ema_trailing() {
+                    let to_h = snap_hour(bar_close_ms);
+                    (strict_funding_sum(fev, pos.last_fund_ts, to_h), to_h)
+                } else {
+                    let s: f64 = fev
+                        .iter()
+                        .filter(|&&(fts, _)| fts > pos.last_fund_ts && fts <= bar_close_ms)
+                        .map(|&(_, r)| r)
+                        .sum();
+                    (s, bar_close_ms)
+                };
                 if f_sum != 0.0 {
                     let f_cf = -(pos.side as f64) * pos.qty * b.close * f_sum;
                     self.cash += f_cf;
                     self.total_funding += f_cf;
                     pos.funding_usd += f_cf;
-                    pos.last_fund_ts = bar_close_ms;
+                    pos.last_fund_ts = next_fund_ts;
                 }
             }
 
@@ -518,8 +538,19 @@ impl LimitOcoState {
                 continue;
             }
 
-            // 1b. Maker TP (2-tranche ladder for Sleeve A, single TP for Sleeve B)
-            if pos.has_ladder() {
+            // 1b. Sleeve D EMA trend-trailing exit OR Maker TP (Sleeves A / B / C)
+            if pos.is_ema_trailing() {
+                let closes: Vec<f64> = s_bars[..=(*idx)].iter().map(|x| x.close).collect();
+                let ema_val = ema_vec(&closes, pos.ema_exit_period)[*idx];
+                pos.ema_exit_px = ema_val;
+                if pos.hold_bars >= pos.ema_min_hold && b.close < ema_val {
+                    let pnl_p = pos.qty * (b.close - pos.entry_px);
+                    let fee = pos.qty * b.close * self.config.time_exit_cost;
+                    let reason = format!("EMA{}", pos.ema_exit_period);
+                    self.record_closed_trade(bar_close_ms, &pos, b.close, fee, pnl_p, &reason);
+                    continue;
+                }
+            } else if pos.has_ladder() {
                 if !pos.tp1_filled
                     && ((pos.side == 1 && b.high >= pos.tp_px * (1.0 + self.config.tp_pen))
                         || (pos.side == -1 && b.low <= pos.tp_px * (1.0 - self.config.tp_pen)))
@@ -536,8 +567,9 @@ impl LimitOcoState {
                     self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, "TP");
                     continue;
                 }
-            } else if (pos.side == 1 && b.high >= pos.tp_px * (1.0 + self.config.tp_pen))
-                || (pos.side == -1 && b.low <= pos.tp_px * (1.0 - self.config.tp_pen))
+            } else if pos.tp_px > 0.0
+                && ((pos.side == 1 && b.high >= pos.tp_px * (1.0 + self.config.tp_pen))
+                    || (pos.side == -1 && b.low <= pos.tp_px * (1.0 - self.config.tp_pen)))
             {
                 let pnl_p = pos.qty * if pos.side == 1 { pos.tp_px - pos.entry_px } else { pos.entry_px - pos.tp_px };
                 let fee = pos.qty * pos.tp_px * self.config.maker_fee;
@@ -590,6 +622,7 @@ impl LimitOcoState {
             }
 
             if filled {
+                let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
                 let slv_pos_n = self.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
                 let slv_same_n = self
                     .positions
@@ -599,7 +632,7 @@ impl LimitOcoState {
                 let slv_max = self.config.max_pos_for(&pend.sleeve);
                 let slv_ss_max = self.config.max_same_side_for(&pend.sleeve, pend.side);
                 if self.daily_breaker_active
-                    || self.positions.len() >= self.config.max_total_positions
+                    || abc_open >= self.config.max_total_positions
                     || slv_pos_n >= slv_max
                     || slv_same_n >= slv_ss_max
                     || equity <= 0.0
@@ -673,6 +706,9 @@ impl LimitOcoState {
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,
                     partial_exit_fee: 0.0,
+                    ema_exit_px: 0.0,
+                    ema_exit_period: 0,
+                    ema_min_hold: 0,
                     is_live: false,
                 };
 
@@ -730,18 +766,32 @@ impl LimitOcoState {
             self.pending.insert(sym, pend);
         }
 
-        // 3. Dynamic Top-80 ranking & new closed-bar signal generation
+        // 3. Dynamic Top-80 (A/B/C) + Top-150 crypto excl. BTC/ETH (D) ranking & new closed-bar signal generation
         let mut scored: Vec<(f64, String)> = Vec::new();
+        let mut scored_d: Vec<(f64, String)> = Vec::new();
         for (sym, (_, ind, idx)) in &sliced {
             if *idx >= 340 && !ind.split_block[*idx] {
                 let dqv7 = ind.avg_daily_qv7[*idx];
                 if dqv7 >= self.config.min_daily_vol_usd {
                     scored.push((dqv7, sym.clone()));
                 }
+                let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                if cls == "crypto"
+                    && !matches!(sym.as_str(), "BTCUSDT" | "ETHUSDT")
+                    && dqv7 >= self.config.d_min_daily_vol_usd
+                {
+                    scored_d.push((dqv7, sym.clone()));
+                }
             }
         }
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
+        scored_d.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
         let top_liquid: Vec<String> = scored.iter().take(self.config.top_n_liquid).map(|x| x.1.clone()).collect();
+        let top_d_crypto: Vec<String> = scored_d
+            .iter()
+            .take(self.config.d_top_n_liquid)
+            .map(|x| x.1.clone())
+            .collect();
 
         let mut preview = Vec::new();
         for (dqv7, sym) in scored.iter().take(24) {
@@ -763,7 +813,9 @@ impl LimitOcoState {
         }
         let (radar, radar_ready, radar_near) = build_candidate_radar(
             &top_liquid,
+            &top_d_crypto,
             &sliced,
+            funding_by_sym,
             &btc_ctx,
             &self.config,
             &self.positions,
@@ -776,14 +828,16 @@ impl LimitOcoState {
         self.universe.radar = radar;
         self.universe.radar_ready_count = radar_ready;
         self.universe.radar_near_count = radar_near;
-        self.funnel.bars_scanned += top_liquid.len() as u64;
+        self.funnel.bars_scanned += top_liquid.len().max(top_d_crypto.len()) as u64;
 
         if !allow_new_signals {
-            // 冷启动距上根整点收盘已过久，或历史补扫阶段：仅更新 BTC 罗盘与 Top-80，不回溯挂陈旧单
+            // 冷启动距上根整点收盘已过久，或历史补扫阶段：仅更新 BTC 罗盘与宇宙雷达，不回溯挂陈旧单
         } else if self.daily_breaker_active {
             self.funnel.breaker_skipped += 1;
-        } else if self.positions.len() < self.config.max_total_positions {
-            // Sleeve A
+        } else {
+            let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
+            if abc_open < self.config.max_total_positions {
+                // Sleeve A
             if self.config.enabled_a
                 && self.positions.values().filter(|p| p.sleeve == "A").count() < self.config.sleeve_a_max_pos
             {
@@ -905,6 +959,135 @@ impl LimitOcoState {
                     }
                 }
             }
+            }
+
+            // Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long — independent slot & risk budget)
+            let mut d_open = self.positions.values().filter(|p| p.sleeve == "D").count();
+            if self.config.enabled_d && d_open < self.config.sleeve_d_max_pos && equity > 0.0 {
+                let mut cands = Vec::new();
+                for sym in &top_d_crypto {
+                    if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                        continue;
+                    }
+                    if self.cooldowns.get(&format!("D:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                        continue;
+                    }
+                    let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                    let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                    if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                        let (sig, tag) = detect_sleeve_d(sym, cls, s_bars, ind, fev, *idx, &self.config);
+                        match tag {
+                            "d_vol_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_vol_blocked += 1; }
+                            "d_trend_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_trend_blocked += 1; }
+                            "d_fund_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_fund_blocked += 1; }
+                            "d_interval_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_interval_blocked += 1; }
+                            "d_sl_rejected" => { self.funnel.d_raw_breakout += 1; self.funnel.d_sl_rejected += 1; }
+                            "ok" => { self.funnel.d_raw_breakout += 1; }
+                            _ => {}
+                        }
+                        if let Some(s) = sig {
+                            cands.push(s);
+                        }
+                    }
+                }
+                cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
+                let mut d_gross: f64 = self.positions.values().filter(|p| p.sleeve == "D").map(|p| p.notional).sum();
+                let size_base = if self.config.compounding { equity } else { self.capital };
+                for sig in cands {
+                    if d_open >= self.config.sleeve_d_max_pos {
+                        break;
+                    }
+                    if self.positions.contains_key(&sig.symbol) || self.pending.contains_key(&sig.symbol) {
+                        continue;
+                    }
+                    let entry_px = live_marks
+                        .and_then(|m| m.get(&sig.symbol).copied())
+                        .filter(|&v| v > 0.0)
+                        .unwrap_or(sig.signal_close);
+                    let sl_px = entry_px - self.config.d_sl_atr * sig.atr24;
+                    let sl_dist = (entry_px - sl_px) / entry_px.max(1e-12);
+                    if sl_px <= 0.0 || sl_dist < self.config.d_min_sl_pct || sl_dist > self.config.d_max_sl_pct {
+                        continue;
+                    }
+                    let risk_usd = size_base * self.config.d_risk_per_trade;
+                    let notional = (risk_usd / sl_dist).min(size_base * self.config.d_max_pos_lev);
+                    if d_gross + notional > equity * self.config.d_max_gross_lev {
+                        continue;
+                    }
+                    let qty = notional / entry_px;
+                    let efee = notional * self.config.time_exit_cost;
+                    self.cash -= efee;
+                    self.total_fees += efee;
+                    d_gross += notional;
+                    gross_notional += notional;
+                    d_open += 1;
+                    self.funnel.d_entered += 1;
+
+                    let pos_obj = OpenPosition {
+                        sleeve: "D".into(),
+                        symbol: sig.symbol.clone(),
+                        asset_class: "crypto".into(),
+                        side: 1,
+                        entry_ts: bar_close_ms,
+                        last_fund_ts: snap_hour(bar_close_ms),
+                        entry_px,
+                        mark_px: entry_px,
+                        qty,
+                        orig_qty: qty,
+                        notional,
+                        risk_usd: notional * sl_dist,
+                        sl_px,
+                        tp_px: 0.0,
+                        tp2_px: 0.0,
+                        tp1_frac: 1.0,
+                        tp1_qty: qty,
+                        tp2_qty: 0.0,
+                        sl_pct: sl_dist * 100.0,
+                        tp_pct: 0.0,
+                        max_hold_bars: sig.max_hold_bars,
+                        max_hold_hours: sig.max_hold_bars,
+                        hold_bars: 0,
+                        hold_hours: 0,
+                        fee_usd: efee,
+                        funding_usd: 0.0,
+                        unreal_pnl: 0.0,
+                        unreal_r: 0.0,
+                        progress_pct: 0.0,
+                        reason: sig.reason.clone(),
+                        sl_order_id: None,
+                        tp_order_id: None,
+                        tp2_order_id: None,
+                        tp1_filled: false,
+                        tp1_fill_px: 0.0,
+                        tp1_filled_qty: 0.0,
+                        partial_realized_pnl: 0.0,
+                        partial_exit_fee: 0.0,
+                        ema_exit_px: sig.ema_exit_px,
+                        ema_exit_period: self.config.d_ema_exit_period,
+                        ema_min_hold: self.config.d_ema_min_hold,
+                        is_live: false,
+                    };
+                    self.log_event(
+                        bar_close_ms,
+                        "FILL",
+                        &sig.symbol,
+                        "D",
+                        format!(
+                            "[D] {} 做多 市价开仓 @ {:.6} · 名义 ${:.0} · SL {:.6} (-{:.1}%) / EMA{} {:.6} ({})",
+                            sig.symbol,
+                            entry_px,
+                            notional,
+                            sl_px,
+                            sl_dist * 100.0,
+                            self.config.d_ema_exit_period,
+                            sig.ema_exit_px,
+                            sig.reason
+                        ),
+                    );
+                    self.positions.insert(sig.symbol.clone(), pos_obj);
+                }
+                let _ = gross_notional;
+            }
         }
 
         self.last_bar_ms = bar_ts;
@@ -995,7 +1178,7 @@ impl LimitOcoState {
         true
     }
 
-    /// 供实盘模式复用的纯因果信号扫描器（与影子模式共享同一套 Top-80、BTC 罗盘与 Sleeve A/B 规则）。
+    /// 供实盘模式复用的纯因果信号扫描器（与影子模式共享同一套 Top-80 / Top-150、BTC 罗盘与 Sleeve A/B/C/D 规则）。
     pub(super) fn scan_closed_bar_signals(
         &mut self,
         bar_ts: i64,
@@ -1023,16 +1206,30 @@ impl LimitOcoState {
         self.btc_regime = btc_ctx.clone();
 
         let mut scored: Vec<(f64, String)> = Vec::new();
+        let mut scored_d: Vec<(f64, String)> = Vec::new();
         for (sym, (_, ind, idx)) in &sliced {
             if *idx >= 340 && !ind.split_block[*idx] {
                 let dqv7 = ind.avg_daily_qv7[*idx];
                 if dqv7 >= self.config.min_daily_vol_usd {
                     scored.push((dqv7, sym.clone()));
                 }
+                let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                if cls == "crypto"
+                    && !matches!(sym.as_str(), "BTCUSDT" | "ETHUSDT")
+                    && dqv7 >= self.config.d_min_daily_vol_usd
+                {
+                    scored_d.push((dqv7, sym.clone()));
+                }
             }
         }
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
+        scored_d.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
         let top_liquid: Vec<String> = scored.iter().take(self.config.top_n_liquid).map(|x| x.1.clone()).collect();
+        let top_d_crypto: Vec<String> = scored_d
+            .iter()
+            .take(self.config.d_top_n_liquid)
+            .map(|x| x.1.clone())
+            .collect();
 
         let mut preview = Vec::new();
         for (dqv7, sym) in scored.iter().take(24) {
@@ -1054,7 +1251,9 @@ impl LimitOcoState {
         }
         let (radar, radar_ready, radar_near) = build_candidate_radar(
             &top_liquid,
+            &top_d_crypto,
             &sliced,
+            funding_by_sym,
             &btc_ctx,
             &self.config,
             &self.positions,
@@ -1067,7 +1266,7 @@ impl LimitOcoState {
         self.universe.radar = radar;
         self.universe.radar_ready_count = radar_ready;
         self.universe.radar_near_count = radar_near;
-        self.funnel.bars_scanned += top_liquid.len() as u64;
+        self.funnel.bars_scanned += top_liquid.len().max(top_d_crypto.len()) as u64;
 
         let mut out = Vec::new();
         if !allow_new_signals {
@@ -1077,11 +1276,10 @@ impl LimitOcoState {
             self.funnel.breaker_skipped += 1;
             return out;
         }
-        if self.positions.len() >= self.config.max_total_positions {
-            return out;
-        }
 
-        // Sleeve A
+        let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
+        if abc_open < self.config.max_total_positions {
+            // Sleeve A
         if self.config.enabled_a
             && self.positions.values().filter(|p| p.sleeve == "A").count() < self.config.sleeve_a_max_pos
         {
@@ -1179,8 +1377,81 @@ impl LimitOcoState {
             cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
             out.extend(cands.into_iter().take(self.config.sleeve_c_max_pos * 2));
         }
+        }
+
+        // Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long — independent slot cap)
+        if self.config.enabled_d
+            && self.positions.values().filter(|p| p.sleeve == "D").count() < self.config.sleeve_d_max_pos
+        {
+            let mut cands = Vec::new();
+            for sym in &top_d_crypto {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                    continue;
+                }
+                if out.iter().any(|x| x.symbol == *sym) {
+                    continue;
+                }
+                if self.cooldowns.get(&format!("D:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                    continue;
+                }
+                let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                    let (sig, tag) = detect_sleeve_d(sym, cls, s_bars, ind, fev, *idx, &self.config);
+                    match tag {
+                        "d_vol_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_vol_blocked += 1; }
+                        "d_trend_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_trend_blocked += 1; }
+                        "d_fund_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_fund_blocked += 1; }
+                        "d_interval_blocked" => { self.funnel.d_raw_breakout += 1; self.funnel.d_interval_blocked += 1; }
+                        "d_sl_rejected" => { self.funnel.d_raw_breakout += 1; self.funnel.d_sl_rejected += 1; }
+                        "ok" => { self.funnel.d_raw_breakout += 1; }
+                        _ => {}
+                    }
+                    if let Some(s) = sig {
+                        cands.push(s);
+                    }
+                }
+            }
+            cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
+            out.extend(cands.into_iter().take(self.config.sleeve_d_max_pos));
+        }
 
         out
+    }
+
+    /// 供实盘模式在每个整点收盘时评估策略 D 的 EMA 趋势追踪离场与超时平仓。
+    /// 返回需要立即市价平仓的 `(symbol, reason)` 列表（如 `("AXSUSDT", "EMA18")` 或 `("AXSUSDT", "TIME")`）。
+    pub(super) fn evaluate_live_sleeve_d_exits(
+        &mut self,
+        bar_ts: i64,
+        bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+    ) -> Vec<(String, String)> {
+        let bar_close_ms = bar_ts + HOUR_MS;
+        let mut exits = Vec::new();
+        for (sym, pos) in self.positions.iter_mut() {
+            if !pos.is_ema_trailing() {
+                continue;
+            }
+            let elapsed_h = ((bar_close_ms - pos.entry_ts) / HOUR_MS).max(0) as usize;
+            pos.hold_bars = (pos.hold_bars + 1).max(elapsed_h);
+            pos.hold_hours = elapsed_h as i64;
+
+            if let Some(bars) = bars_by_sym.get(sym) {
+                if let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) {
+                    let closes: Vec<f64> = bars[..=idx].iter().map(|x| x.close).collect();
+                    let ema_val = ema_vec(&closes, pos.ema_exit_period)[idx];
+                    pos.ema_exit_px = ema_val;
+                    if pos.hold_bars >= pos.ema_min_hold && bars[idx].close < ema_val {
+                        exits.push((sym.clone(), format!("EMA{}", pos.ema_exit_period)));
+                        continue;
+                    }
+                }
+            }
+            if pos.hold_bars >= pos.max_hold_bars {
+                exits.push((sym.clone(), "TIME".into()));
+            }
+        }
+        exits
     }
 
     /// 60 秒实时盘中盯市推进：已挂在盘口的 GTX 限价单一旦被实时市价穿越即刻成交转持仓；
@@ -1216,7 +1487,9 @@ impl LimitOcoState {
                 self.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, reason);
                 continue;
             }
-            if pos.has_ladder() {
+            if pos.is_ema_trailing() {
+                // Sleeve D uses closed-bar EMA trend trailing (never fixed intrabar TP)
+            } else if pos.has_ladder() {
                 if !pos.tp1_filled
                     && ((pos.side == 1 && px >= pos.tp_px * (1.0 + self.config.tp_pen))
                         || (pos.side == -1 && px <= pos.tp_px * (1.0 - self.config.tp_pen)))
@@ -1233,8 +1506,9 @@ impl LimitOcoState {
                     self.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, "TP");
                     continue;
                 }
-            } else if (pos.side == 1 && px >= pos.tp_px * (1.0 + self.config.tp_pen))
-                || (pos.side == -1 && px <= pos.tp_px * (1.0 - self.config.tp_pen))
+            } else if pos.tp_px > 0.0
+                && ((pos.side == 1 && px >= pos.tp_px * (1.0 + self.config.tp_pen))
+                    || (pos.side == -1 && px <= pos.tp_px * (1.0 - self.config.tp_pen)))
             {
                 let pnl_p = pos.qty * if pos.side == 1 { pos.tp_px - pos.entry_px } else { pos.entry_px - pos.tp_px };
                 let fee = pos.qty * pos.tp_px * self.config.maker_fee;
@@ -1267,6 +1541,7 @@ impl LimitOcoState {
                 || (pend.side == -1 && px >= lim * (1.0 + self.config.entry_pen));
 
             if filled {
+                let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
                 let slv_pos_n = self.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
                 let slv_same_n = self
                     .positions
@@ -1276,7 +1551,7 @@ impl LimitOcoState {
                 let slv_max = self.config.max_pos_for(&pend.sleeve);
                 let slv_ss_max = self.config.max_same_side_for(&pend.sleeve, pend.side);
                 if self.daily_breaker_active
-                    || self.positions.len() >= self.config.max_total_positions
+                    || abc_open >= self.config.max_total_positions
                     || slv_pos_n >= slv_max
                     || slv_same_n >= slv_ss_max
                     || equity <= 0.0
@@ -1350,6 +1625,9 @@ impl LimitOcoState {
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,
                     partial_exit_fee: 0.0,
+                    ema_exit_px: 0.0,
+                    ema_exit_period: 0,
+                    ema_min_hold: 0,
                     is_live: false,
                 };
 

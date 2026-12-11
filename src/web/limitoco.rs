@@ -100,6 +100,23 @@ pub(super) struct LimitOcoConfigBody {
     enabled_a: Option<bool>,
     enabled_b: Option<bool>,
     enabled_c: Option<bool>,
+    enabled_d: Option<bool>,
+    sleeve_d_max_pos: Option<usize>,
+    d_risk_per_trade: Option<f64>,
+    d_max_pos_lev: Option<f64>,
+    d_max_gross_lev: Option<f64>,
+    d_top_n_liquid: Option<usize>,
+    d_min_daily_vol_usd: Option<f64>,
+    d_vol_mult: Option<f64>,
+    d_max_funding_bp: Option<f64>,
+    d_only_8h_funding: Option<bool>,
+    d_sl_atr: Option<f64>,
+    d_min_sl_pct: Option<f64>,
+    d_max_sl_pct: Option<f64>,
+    d_ema_exit_period: Option<usize>,
+    d_ema_min_hold: Option<usize>,
+    d_max_hold_hours: Option<usize>,
+    d_cooldown_hours: Option<i64>,
     proxy_url: Option<String>,
 }
 
@@ -172,6 +189,23 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.enabled_a { cfg.enabled_a = v; }
     if let Some(v) = body.enabled_b { cfg.enabled_b = v; }
     if let Some(v) = body.enabled_c { cfg.enabled_c = v; }
+    if let Some(v) = body.enabled_d { cfg.enabled_d = v; }
+    if let Some(v) = body.sleeve_d_max_pos { cfg.sleeve_d_max_pos = v; }
+    if let Some(v) = body.d_risk_per_trade { cfg.d_risk_per_trade = v; }
+    if let Some(v) = body.d_max_pos_lev { cfg.d_max_pos_lev = v; }
+    if let Some(v) = body.d_max_gross_lev { cfg.d_max_gross_lev = v; }
+    if let Some(v) = body.d_top_n_liquid { cfg.d_top_n_liquid = v; }
+    if let Some(v) = body.d_min_daily_vol_usd { cfg.d_min_daily_vol_usd = v; }
+    if let Some(v) = body.d_vol_mult { cfg.d_vol_mult = v; }
+    if let Some(v) = body.d_max_funding_bp { cfg.d_max_funding_bp = v; }
+    if let Some(v) = body.d_only_8h_funding { cfg.d_only_8h_funding = v; }
+    if let Some(v) = body.d_sl_atr { cfg.d_sl_atr = v; }
+    if let Some(v) = body.d_min_sl_pct { cfg.d_min_sl_pct = v; }
+    if let Some(v) = body.d_max_sl_pct { cfg.d_max_sl_pct = v; }
+    if let Some(v) = body.d_ema_exit_period { cfg.d_ema_exit_period = v; }
+    if let Some(v) = body.d_ema_min_hold { cfg.d_ema_min_hold = v; }
+    if let Some(v) = body.d_max_hold_hours { cfg.d_max_hold_hours = v; }
+    if let Some(v) = body.d_cooldown_hours { cfg.d_cooldown_hours = v; }
     if let Some(v) = body.running { cfg.running = v; }
     if let Some(v) = body.proxy_url { cfg.proxy_url = v; }
 
@@ -194,7 +228,7 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 ({:.1}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 ({:.1}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade * 100.0,
                 cfg.a_vol_mult,
@@ -210,6 +244,12 @@ pub(super) async fn limitoco_config_save(
                 cfg.c_rsi2_max,
                 cfg.c_limit_atr,
                 cfg.c_tp_rr,
+                if cfg.enabled_d { "开" } else { "关" },
+                cfg.d_risk_per_trade * 100.0,
+                cfg.sleeve_d_max_pos,
+                cfg.d_top_n_liquid,
+                cfg.d_max_funding_bp,
+                cfg.d_ema_exit_period,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,
                 cfg.daily_loss_limit_r

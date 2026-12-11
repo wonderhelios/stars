@@ -393,7 +393,12 @@ pub async fn step_once_with_peer_lock(
                 .collect();
             ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
 
-            let n_fetch = ((state.config.top_n_liquid as f64 * 1.45).round() as usize).max(95);
+            let desired_top = state.config.top_n_liquid.max(if state.config.enabled_d {
+                state.config.d_top_n_liquid
+            } else {
+                0
+            });
+            let n_fetch = ((desired_top as f64 * 1.25).round() as usize).clamp(110, 210);
             let mut targets: HashSet<String> = ranked.into_iter().take(n_fetch).map(|x| x.1).collect();
             targets.insert("BTCUSDT".into());
             for &c in COMMODITY_SYMBOLS {
