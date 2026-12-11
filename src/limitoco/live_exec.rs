@@ -1580,7 +1580,7 @@ async fn submit_live_signals(
 
         let size_base = if state.config.compounding { equity } else { state.capital };
         let risk_scale = state.config.risk_scale_for(&sig.sleeve, sl_dist);
-        let risk_usd = size_base * state.config.risk_per_trade * risk_scale;
+        let risk_usd = size_base * state.config.risk_per_trade_for(&sig.sleeve) * risk_scale;
         let notional = (risk_usd / sl_dist).min(size_base * state.config.max_pos_lev);
         if state.gross_notional + batch_notional + notional > equity * state.config.max_total_gross_lev {
             continue;

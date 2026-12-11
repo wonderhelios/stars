@@ -64,6 +64,10 @@ pub(super) struct LimitOcoConfigBody {
     capital: Option<f64>,
     risk_tier: Option<String>,
     risk_per_trade: Option<f64>,
+    /// 显式传 null 不会清空；传 <= 0 表示清空回落到统一 1R。
+    a_risk_per_trade: Option<f64>,
+    b_risk_per_trade: Option<f64>,
+    c_risk_per_trade: Option<f64>,
     max_pos_lev: Option<f64>,
     max_total_gross_lev: Option<f64>,
     compounding: Option<bool>,
@@ -143,6 +147,9 @@ pub(super) async fn limitoco_config_save(
         }
         cfg.risk_per_trade = v;
     }
+    if let Some(v) = body.a_risk_per_trade { cfg.a_risk_per_trade = (v > 0.0).then_some(v); }
+    if let Some(v) = body.b_risk_per_trade { cfg.b_risk_per_trade = (v > 0.0).then_some(v); }
+    if let Some(v) = body.c_risk_per_trade { cfg.c_risk_per_trade = (v > 0.0).then_some(v); }
     if let Some(v) = body.max_pos_lev {
         if !v.is_finite() || v <= 0.0 {
             return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "单仓杠杆上限无效"}))).into_response();
@@ -228,9 +235,12 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 ({:.1}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
-                cfg.risk_per_trade * 100.0,
+                cfg.risk_per_trade_for("A") * 100.0,
+                cfg.risk_per_trade_for("B") * 100.0,
+                cfg.risk_per_trade_for("C") * 100.0,
+                cfg.d_risk_per_trade * 100.0,
                 cfg.a_vol_mult,
                 cfg.sleeve_a_max_same_side,
                 cfg.sleeve_a_max_same_side_short,

@@ -2369,4 +2369,49 @@ mod tests {
         // Second invocation is a strict no-op
         assert_eq!(st.migrate_legacy_squeeze(&mut sq, t0 + 120_000), (0, 0));
     }
+
+    #[test]
+    fn v31_smooth_presets_apply_per_sleeve_risk_and_uniform_tiers_clear() {
+        let mut cfg = LimitOcoConfig::default();
+        cfg.apply_tier_preset("smooth");
+        cfg.sanitize();
+        assert_eq!(cfg.risk_tier, "smooth");
+        assert!((cfg.risk_per_trade_for("A") - 0.006).abs() < 1e-12);
+        assert!((cfg.risk_per_trade_for("B") - 0.008).abs() < 1e-12);
+        assert!((cfg.risk_per_trade_for("C") - 0.010).abs() < 1e-12);
+        assert!((cfg.risk_per_trade_for("D") - 0.006).abs() < 1e-12);
+        assert!((cfg.max_pos_lev - 1.88).abs() < 1e-12);
+        assert!((cfg.max_total_gross_lev - 5.0).abs() < 1e-12);
+        assert!((cfg.d_max_pos_lev - 1.0).abs() < 1e-12);
+        assert!((cfg.d_max_gross_lev - 2.5).abs() < 1e-12);
+
+        cfg.apply_tier_preset("smooth+");
+        assert!((cfg.risk_per_trade_for("C") - 0.012).abs() < 1e-12);
+        assert!((cfg.d_max_gross_lev - 2.8).abs() < 1e-12);
+        cfg.apply_tier_preset("rp24");
+        assert!((cfg.risk_per_trade_for("A") - 0.0035).abs() < 1e-12);
+        assert!((cfg.risk_per_trade_for("C") - 0.0135).abs() < 1e-12);
+
+        cfg.apply_tier_preset("2.0x");
+        assert!(cfg.a_risk_per_trade.is_none() && cfg.b_risk_per_trade.is_none() && cfg.c_risk_per_trade.is_none());
+        for s in ["A", "B", "C"] {
+            assert!((cfg.risk_per_trade_for(s) - 0.016).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn v31_legacy_json_without_per_sleeve_fields_inherits_uniform_risk() {
+        let legacy = json!({"mode": "live", "risk_tier": "2.0x", "risk_per_trade": 0.016});
+        let mut cfg: LimitOcoConfig = serde_json::from_value(legacy).unwrap();
+        cfg.sanitize();
+        assert!(cfg.a_risk_per_trade.is_none());
+        assert!((cfg.risk_per_trade_for("B") - 0.016).abs() < 1e-12);
+        // Invalid overrides are dropped / clamped by sanitize.
+        cfg.a_risk_per_trade = Some(f64::NAN);
+        cfg.b_risk_per_trade = Some(-1.0);
+        cfg.c_risk_per_trade = Some(0.5);
+        cfg.sanitize();
+        assert!(cfg.a_risk_per_trade.is_none() && cfg.b_risk_per_trade.is_none());
+        assert_eq!(cfg.c_risk_per_trade, Some(0.05));
+    }
 }

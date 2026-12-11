@@ -23,6 +23,20 @@ pub struct RiskTierPreset {
     pub bt_max_dd_pct: f64,
     pub bt_worst_day_pct: f64,
     pub bt_sharpe: f64,
+    /// V3.1 分策略独立 1R（None = 沿用 risk_per_trade）。
+    #[serde(default)]
+    pub a_risk_per_trade: Option<f64>,
+    #[serde(default)]
+    pub b_risk_per_trade: Option<f64>,
+    #[serde(default)]
+    pub c_risk_per_trade: Option<f64>,
+    /// 策略 D 风险与杠杆（None = 预设不改动 D）。
+    #[serde(default)]
+    pub d_risk_per_trade: Option<f64>,
+    #[serde(default)]
+    pub d_max_pos_lev: Option<f64>,
+    #[serde(default)]
+    pub d_max_gross_lev: Option<f64>,
 }
 
 pub fn tier_presets() -> Vec<RiskTierPreset> {
@@ -38,6 +52,8 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             bt_max_dd_pct: 15.5,
             bt_worst_day_pct: -5.1,
             bt_sharpe: 2.03,
+            a_risk_per_trade: None, b_risk_per_trade: None, c_risk_per_trade: None,
+            d_risk_per_trade: None, d_max_pos_lev: None, d_max_gross_lev: None,
         },
         RiskTierPreset {
             id: "1.5x".into(),
@@ -50,6 +66,8 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             bt_max_dd_pct: 22.4,
             bt_worst_day_pct: -7.6,
             bt_sharpe: 2.04,
+            a_risk_per_trade: None, b_risk_per_trade: None, c_risk_per_trade: None,
+            d_risk_per_trade: None, d_max_pos_lev: None, d_max_gross_lev: None,
         },
         RiskTierPreset {
             id: "2.0x".into(),
@@ -62,6 +80,8 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             bt_max_dd_pct: 29.0,
             bt_worst_day_pct: -10.1,
             bt_sharpe: 1.93,
+            a_risk_per_trade: None, b_risk_per_trade: None, c_risk_per_trade: None,
+            d_risk_per_trade: None, d_max_pos_lev: None, d_max_gross_lev: None,
         },
         RiskTierPreset {
             id: "2.5x".into(),
@@ -74,8 +94,36 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             bt_max_dd_pct: 35.1,
             bt_worst_day_pct: -12.5,
             bt_sharpe: 1.93,
+            a_risk_per_trade: None, b_risk_per_trade: None, c_risk_per_trade: None,
+            d_risk_per_trade: None, d_max_pos_lev: None, d_max_gross_lev: None,
         },
+        // V3.1 跨袖再平衡预设（35m 严格因果回测 Stress 口径，w4_strict_verify.py）
+        smooth_preset("smooth", "旗舰慢涨 A0.6/B0.8/C1.0/D0.6", [0.006, 0.008, 0.010, 0.006], 1.88, 5.0, 1.0, 2.5, 110.1, 717.0, 11.3, 2.941),
+        smooth_preset("smooth+", "稳健成长 A0.8/B1.0/C1.2/D0.8", [0.008, 0.010, 0.012, 0.008], 2.25, 6.0, 1.2, 2.8, 159.0, 1377.0, 14.5, 2.906),
+        smooth_preset("rp24", "风险平价 A0.35/B0.9/C1.35/D0.6", [0.0035, 0.009, 0.0135, 0.006], 2.53, 6.75, 1.0, 2.5, 93.2, 544.0, 10.7, 3.032),
     ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn smooth_preset(id: &str, label: &str, r: [f64; 4], mpl: f64, mgl: f64, dmpl: f64, dmgl: f64, ann: f64, ret: f64, dd: f64, sh: f64) -> RiskTierPreset {
+    RiskTierPreset {
+        id: id.into(),
+        label: label.into(),
+        risk_per_trade: r[0],
+        max_pos_lev: mpl,
+        max_total_gross_lev: mgl,
+        bt_ann_pct: ann,
+        bt_ret_35m_pct: ret,
+        bt_max_dd_pct: dd,
+        bt_worst_day_pct: 0.0,
+        bt_sharpe: sh,
+        a_risk_per_trade: Some(r[0]),
+        b_risk_per_trade: Some(r[1]),
+        c_risk_per_trade: Some(r[2]),
+        d_risk_per_trade: Some(r[3]),
+        d_max_pos_lev: Some(dmpl),
+        d_max_gross_lev: Some(dmgl),
+    }
 }
 
 fn d_mode() -> String { "shadow".into() }
@@ -153,6 +201,13 @@ pub struct LimitOcoConfig {
     pub risk_tier: String,
     #[serde(default = "d_rpt")]
     pub risk_per_trade: f64,
+    /// V3.1 策略 A/B/C 独立单笔风险（None = 沿用 risk_per_trade，旧 JSON 零中断）。
+    #[serde(default)]
+    pub a_risk_per_trade: Option<f64>,
+    #[serde(default)]
+    pub b_risk_per_trade: Option<f64>,
+    #[serde(default)]
+    pub c_risk_per_trade: Option<f64>,
     #[serde(default = "d_max_pos_lev")]
     pub max_pos_lev: f64,
     #[serde(default = "d_max_gross_lev")]
@@ -324,6 +379,9 @@ impl Default for LimitOcoConfig {
             capital: d_capital(),
             risk_tier: d_tier(),
             risk_per_trade: d_rpt(),
+            a_risk_per_trade: None,
+            b_risk_per_trade: None,
+            c_risk_per_trade: None,
             max_pos_lev: d_max_pos_lev(),
             max_total_gross_lev: d_max_gross_lev(),
             compounding: true,
@@ -446,6 +504,17 @@ impl LimitOcoConfig {
         }
     }
 
+    /// V3.1 分策略单笔风险比例：A/B/C 未单独设置时回落到 `risk_per_trade`，D 独立。
+    pub fn risk_per_trade_for(&self, sleeve: &str) -> f64 {
+        match sleeve {
+            "A" => self.a_risk_per_trade.unwrap_or(self.risk_per_trade),
+            "B" => self.b_risk_per_trade.unwrap_or(self.risk_per_trade),
+            "C" => self.c_risk_per_trade.unwrap_or(self.risk_per_trade),
+            "D" => self.d_risk_per_trade,
+            _ => self.risk_per_trade,
+        }
+    }
+
     pub fn apply_tier_preset(&mut self, tier: &str) {
         let t = tier.trim();
         if let Some(p) = tier_presets().into_iter().find(|x| x.id == t) {
@@ -453,6 +522,12 @@ impl LimitOcoConfig {
             self.risk_per_trade = p.risk_per_trade;
             self.max_pos_lev = p.max_pos_lev;
             self.max_total_gross_lev = p.max_total_gross_lev;
+            self.a_risk_per_trade = p.a_risk_per_trade;
+            self.b_risk_per_trade = p.b_risk_per_trade;
+            self.c_risk_per_trade = p.c_risk_per_trade;
+            if let Some(v) = p.d_risk_per_trade { self.d_risk_per_trade = v; }
+            if let Some(v) = p.d_max_pos_lev { self.d_max_pos_lev = v; }
+            if let Some(v) = p.d_max_gross_lev { self.d_max_gross_lev = v; }
         } else if t == "custom" {
             self.risk_tier = "custom".into();
         }
@@ -472,6 +547,12 @@ impl LimitOcoConfig {
             self.risk_per_trade = d_rpt();
         }
         self.risk_per_trade = self.risk_per_trade.clamp(0.002, 0.05);
+        for f in [&mut self.a_risk_per_trade, &mut self.b_risk_per_trade, &mut self.c_risk_per_trade] {
+            *f = match *f {
+                Some(v) if v.is_finite() && v > 0.0 => Some(v.clamp(0.001, 0.05)),
+                _ => None,
+            };
+        }
         if !self.max_pos_lev.is_finite() {
             self.max_pos_lev = d_max_pos_lev();
         }
@@ -1143,7 +1224,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V3.0 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R) · 策略D {:.1}%R",
+                "初始化 Limit-OCO V3.1 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R) · 策略D {:.1}%R",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,

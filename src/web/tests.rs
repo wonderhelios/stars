@@ -169,6 +169,7 @@ mod web_tests {
         assert_eq!(sv["config"]["enabled_d"], true);
         assert_eq!(sv["config"]["sleeve_d_max_pos"], 2);
         assert_eq!(sv["config"]["d_risk_per_trade"], 0.005);
+        assert!(sv["config"]["a_risk_per_trade"].is_null());
         assert_eq!(sv["config"]["d_top_n_liquid"], 150);
         assert_eq!(sv["config"]["d_max_funding_bp"], -0.75);
         assert_eq!(sv["config"]["d_ema_exit_period"], 18);

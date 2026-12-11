@@ -532,6 +532,15 @@ export function createLimitOcoView() {
     const btcPillCls = btc.bull_ok ? "pos" : btc.crash_guard_active ? "warn" : btc.short_ok ? "neg" : "warn";
     const eqBase = cfg.compounding !== false ? (Number(d.equity) || Number(d.capital) || 10000) : (Number(d.capital) || 10000);
     const oneR = eqBase * (Number(cfg.risk_per_trade) || 0.008);
+    const rptOf = (k) => Number(cfg[`${k}_risk_per_trade`] ?? cfg.risk_per_trade ?? 0.008);
+    const perSleeve = cfg.a_risk_per_trade != null || cfg.b_risk_per_trade != null || cfg.c_risk_per_trade != null;
+    const abcPct = perSleeve
+      ? ["a", "b", "c"].map((k) => (rptOf(k) * 100).toFixed(2).replace(/0$/, "")).join("/") + "%"
+      : `${((cfg.risk_per_trade ?? 0.008) * 100).toFixed(1)}%`;
+    const abcUsd = perSleeve
+      ? ["a", "b", "c"].map((k) => fmtUsd(eqBase * rptOf(k), 0)).join("/")
+      : fmtUsd(oneR, 0);
+    const tierShort = { "smooth": "慢涨", "smooth+": "成长", "rp24": "平价" };
     const dOneR = eqBase * (Number(cfg.d_risk_per_trade) || 0.005);
 
     root.innerHTML = `
@@ -545,7 +554,7 @@ export function createLimitOcoView() {
             <div>
               <div class="ap-hero-top">
                 <span class="ap-eyebrow">${isLive ? "币安 USD-M 实盘总权益" : "影子模拟总权益"}</span>
-                <span class="pill ${isLive ? "pos" : "blue"}">${esc(cfg.risk_tier || "1.0x")} · ${((cfg.risk_per_trade ?? 0.008) * 100).toFixed(1)}%R</span>
+                <span class="pill ${isLive ? "pos" : "blue"}">${esc(tierShort[cfg.risk_tier] || cfg.risk_tier || "1.0x")} · ${abcPct}R</span>
               </div>
               <div class="ap-hero-num">${fmtUsd(d.equity)}</div>
               <div class="ap-hero-sub">
@@ -607,14 +616,14 @@ export function createLimitOcoView() {
               </div>
               <div class="ap-tier-pills" id="side-tier-chips">
                 ${presets.map((p) => `
-                  <button type="button" class="ap-tier-pill ${cfg.risk_tier === p.id ? "active" : ""}" data-tier="${esc(p.id)}">${esc(p.id)}</button>
+                  <button type="button" class="ap-tier-pill ${cfg.risk_tier === p.id ? "active" : ""}" data-tier="${esc(p.id)}" title="${esc(p.label)}">${esc(tierShort[p.id] || p.id)}</button>
                 `).join("")}
               </div>
             </div>
             <div class="ap-kv-rows">
               <div class="ap-kv">
-                <span class="k">A-C 风险 / 单笔 1R</span>
-                <span class="v">${((cfg.risk_per_trade ?? 0.008) * 100).toFixed(1)}% · ${fmtUsd(oneR, 0)}</span>
+                <span class="k">A/B/C 风险 / 单笔 1R</span>
+                <span class="v">${abcPct} · ${abcUsd}</span>
               </div>
               <div class="ap-kv">
                 <span class="k">D 轧空独立 1R</span>
@@ -676,7 +685,7 @@ export function createLimitOcoView() {
 
           <div class="ap-bento-card" style="gap:8px">
             <div class="ap-hero-top">
-              <span class="ap-eyebrow">四策略引擎 V3.0</span>
+              <span class="ap-eyebrow">四策略引擎 V3.1</span>
               <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
                 ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
               </button>
@@ -791,13 +800,11 @@ export function createLimitOcoView() {
         if (tierId === cfg.risk_tier) return;
         const p = presets.find((x) => x.id === tierId);
         if (!p) return;
-        if (confirm(`确认将风险档位切换为 ${p.label}（${(p.risk_per_trade * 100).toFixed(1)}%R · 单仓 ${p.max_pos_lev}x · 总杠杆 ${p.max_total_gross_lev}x）？`)) {
-          runAction("/api/limitoco/config", {
-            risk_tier: p.id,
-            risk_per_trade: p.risk_per_trade,
-            max_pos_lev: p.max_pos_lev,
-            max_total_gross_lev: p.max_total_gross_lev,
-          }, `已切换至 ${p.id} 档位`);
+        const rDesc = p.a_risk_per_trade != null
+          ? `A/B/C/D ${[p.a_risk_per_trade, p.b_risk_per_trade, p.c_risk_per_trade, p.d_risk_per_trade].map((v) => (v * 100).toFixed(2)).join("/")}%R`
+          : `A/B/C ${(p.risk_per_trade * 100).toFixed(1)}%R`;
+        if (confirm(`确认将风险档位切换为 ${p.label}（${rDesc} · 单仓 ${p.max_pos_lev}x · 总杠杆 ${p.max_total_gross_lev}x）？`)) {
+          runAction("/api/limitoco/config", { risk_tier: p.id }, `已切换至 ${p.label}`);
         }
       });
     });
@@ -878,7 +885,7 @@ export function createLimitOcoView() {
       <div class="ap-page-head">
         <div>
           <h1 class="ap-page-title">策略与风控设置</h1>
-          <div class="ap-page-sub">Limit-OCO V3.0 · A 7d突破 + B 高胜率急拉空 + C G6恐慌狙击多 + D 负费率轧空多（四策略统一账户）</div>
+          <div class="ap-page-sub">Limit-OCO V3.1 · A 7d突破 + B 高胜率急拉空 + C G6恐慌狙击多 + D 负费率轧空多（四策略统一账户）</div>
         </div>
       </div>
 
@@ -897,12 +904,12 @@ export function createLimitOcoView() {
                 <button type="button" class="tier-card ${cfg.risk_tier === p.id ? "active" : ""}" data-tier="${esc(p.id)}">
                   <div class="ap-sleeve-top">
                     <strong style="font-size:14px">${esc(p.label)}</strong>
-                    <span class="pill blue">${(p.risk_per_trade * 100).toFixed(1)}%R</span>
+                    <span class="pill blue">${p.a_risk_per_trade != null ? [p.a_risk_per_trade, p.b_risk_per_trade, p.c_risk_per_trade, p.d_risk_per_trade].map((v) => (v * 100).toFixed(2).replace(/0$/, "")).join("/") : (p.risk_per_trade * 100).toFixed(1)}%R</span>
                   </div>
                   <div class="tier-metrics">
                     <span>年化 <b>+${p.bt_ann_pct}%</b></span>
                     <span>夏普 <b>${p.bt_sharpe}</b></span>
-                    <span>回撤 <b>-${p.bt_max_dd_pct}%</b></span>
+                    <span>${p.a_risk_per_trade != null ? "Stress " : ""}回撤 <b>-${p.bt_max_dd_pct}%</b></span>
                     <span>35月 <b>+${p.bt_ret_35m_pct}%</b></span>
                   </div>
                 </button>
@@ -921,6 +928,9 @@ export function createLimitOcoView() {
             <div class="form-grid">
               <div class="field"><label>${isLive ? "记账起点本金 (USDT)" : "影子本金 (USDT)"}</label><input id="lo-f-cap" type="number" step="500" min="100" value="${cfg.capital ?? 10000}" /></div>
               <div class="field"><label>单笔风险 1R (%)</label><input id="lo-f-rpt" type="number" step="0.1" min="0.2" max="5" value="${((cfg.risk_per_trade ?? 0.008) * 100).toFixed(2)}" /></div>
+              <div class="field"><label>A 独立 1R (%，空=统一)</label><input id="lo-f-arpt" type="number" step="0.05" min="0.1" max="5" placeholder="统一" value="${cfg.a_risk_per_trade != null ? (cfg.a_risk_per_trade * 100).toFixed(2) : ""}" /></div>
+              <div class="field"><label>B 独立 1R (%，空=统一)</label><input id="lo-f-brpt" type="number" step="0.05" min="0.1" max="5" placeholder="统一" value="${cfg.b_risk_per_trade != null ? (cfg.b_risk_per_trade * 100).toFixed(2) : ""}" /></div>
+              <div class="field"><label>C 独立 1R (%，空=统一)</label><input id="lo-f-crpt" type="number" step="0.05" min="0.1" max="5" placeholder="统一" value="${cfg.c_risk_per_trade != null ? (cfg.c_risk_per_trade * 100).toFixed(2) : ""}" /></div>
               <div class="field"><label>单仓杠杆上限 (x)</label><input id="lo-f-poslev" type="number" step="0.1" min="0.5" max="10" value="${cfg.max_pos_lev ?? 1.5}" /></div>
               <div class="field"><label>总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 4.5}" /></div>
               <div class="field"><label>A 最大止损 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
@@ -1005,16 +1015,19 @@ export function createLimitOcoView() {
       const aTpLbl = aTp2 > aTp1 ? `策略 A 阶梯 (${aTp1.toFixed(1)}/${aTp2.toFixed(1)}R)` : `策略 A 止盈 (${aTp1.toFixed(1)}R)`;
       const cTp = Math.max(0.25, Number(document.getElementById("lo-f-ctp")?.value) || 0.50);
       const dRpt = Math.max(0.2, Number(document.getElementById("lo-f-drpt")?.value) || 0.5) / 100;
-      const oneR = cap * rpt;
+      const sOf = (k) => { const v = Number(document.getElementById(`lo-f-${k}rpt`)?.value); return v > 0 ? v / 100 : rpt; };
+      const oneR = cap * sOf("a");
+      const bOneR = cap * sOf("b");
+      const cOneR = cap * sOf("c");
       const dOneR = cap * dRpt;
       const sim = document.getElementById("lo-sim");
       if (sim) {
         sim.innerHTML = `
-          <div class="ap-kv"><span class="k">A/B/C 单笔止损 (1R)</span><span class="v warn">-${fmtUsd(oneR)}</span></div>
+          <div class="ap-kv"><span class="k">A/B/C 单笔止损 (1R)</span><span class="v warn">-${fmtUsd(oneR, 0)} / -${fmtUsd(bOneR, 0)} / -${fmtUsd(cOneR, 0)}</span></div>
           <div class="ap-kv"><span class="k">策略 D 独立 1R (轧空)</span><span class="v" style="color:var(--purple)">-${fmtUsd(dOneR)}</span></div>
           <div class="ap-kv"><span class="k">${aTpLbl}</span><span class="v pos">+${fmtUsd(oneR * aBlendR)}</span></div>
-          <div class="ap-kv"><span class="k">策略 B 止盈 (0.40R)</span><span class="v info">+${fmtUsd(oneR * 0.4)}</span></div>
-          <div class="ap-kv"><span class="k">策略 C 止盈 (${cTp.toFixed(2)}R)</span><span class="v pos">+${fmtUsd(oneR * cTp)}</span></div>
+          <div class="ap-kv"><span class="k">策略 B 止盈 (0.40R)</span><span class="v info">+${fmtUsd(bOneR * 0.4)}</span></div>
+          <div class="ap-kv"><span class="k">策略 C 止盈 (${cTp.toFixed(2)}R)</span><span class="v pos">+${fmtUsd(cOneR * cTp)}</span></div>
           <div class="ap-kv"><span class="k">单仓 / 总名义</span><span class="v">${fmtUsd(cap * posLev, 0)} / ${fmtUsd(cap * grossLev, 0)}</span></div>
           <div class="ap-kv"><span class="k">日内熔断 (-${fmtNum(brkR, 1)}R)</span><span class="v neg">-${fmtUsd(oneR * brkR)}</span></div>
         `;
@@ -1022,7 +1035,7 @@ export function createLimitOcoView() {
     };
     updateSim();
 
-    ["lo-f-cap", "lo-f-rpt", "lo-f-drpt", "lo-f-poslev", "lo-f-grosslev", "lo-f-brk", "lo-f-atp1", "lo-f-atp2", "lo-f-ctp"].forEach((id) => {
+    ["lo-f-cap", "lo-f-rpt", "lo-f-arpt", "lo-f-brpt", "lo-f-crpt", "lo-f-drpt", "lo-f-poslev", "lo-f-grosslev", "lo-f-brk", "lo-f-atp1", "lo-f-atp2", "lo-f-ctp"].forEach((id) => {
       document.getElementById(id)?.addEventListener("input", updateSim);
     });
 
@@ -1034,6 +1047,12 @@ export function createLimitOcoView() {
         document.getElementById("lo-f-rpt").value = (p.risk_per_trade * 100).toFixed(2);
         document.getElementById("lo-f-poslev").value = p.max_pos_lev;
         document.getElementById("lo-f-grosslev").value = p.max_total_gross_lev;
+        ["a", "b", "c"].forEach((k) => {
+          const el = document.getElementById(`lo-f-${k}rpt`);
+          const v = p[`${k}_risk_per_trade`];
+          if (el) el.value = v != null ? (v * 100).toFixed(2) : "";
+        });
+        if (p.d_risk_per_trade != null) document.getElementById("lo-f-drpt").value = (p.d_risk_per_trade * 100).toFixed(2);
         root.querySelectorAll("#lo-tiers .tier-card").forEach((c) => c.classList.toggle("active", c === btn));
         updateSim();
       });
@@ -1074,6 +1093,7 @@ export function createLimitOcoView() {
         document.getElementById("lo-f-rpt").value = (def.risk_per_trade * 100).toFixed(2);
         document.getElementById("lo-f-poslev").value = def.max_pos_lev;
         document.getElementById("lo-f-grosslev").value = def.max_total_gross_lev;
+        ["a", "b", "c"].forEach((k) => { const el = document.getElementById(`lo-f-${k}rpt`); if (el) el.value = ""; });
       }
       document.getElementById("lo-f-maxsl").value = "14.0";
       document.getElementById("lo-f-bmaxsl").value = "20.0";
@@ -1122,6 +1142,9 @@ export function createLimitOcoView() {
         risk_tier: document.getElementById("lo-f-tier")?.value || "1.0x",
         capital: Number(document.getElementById("lo-f-cap")?.value) || 10000,
         risk_per_trade: (Number(document.getElementById("lo-f-rpt")?.value) || 0.8) / 100,
+        a_risk_per_trade: (Number(document.getElementById("lo-f-arpt")?.value) || 0) / 100,
+        b_risk_per_trade: (Number(document.getElementById("lo-f-brpt")?.value) || 0) / 100,
+        c_risk_per_trade: (Number(document.getElementById("lo-f-crpt")?.value) || 0) / 100,
         max_pos_lev: Number(document.getElementById("lo-f-poslev")?.value) || 1.5,
         max_total_gross_lev: Number(document.getElementById("lo-f-grosslev")?.value) || 4.5,
         max_sl_pct: (Number(document.getElementById("lo-f-maxsl")?.value) || 14) / 100,
