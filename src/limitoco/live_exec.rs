@@ -1388,7 +1388,29 @@ async fn submit_live_signals(
 
             let coid = make_client_oid("e", &sig.sleeve, &sym, ts_ms);
             match binance.place_market_entry(&sym, 1, &qty_str, &coid).await {
-                Ok(ord) => {
+                Ok(mut ord) => {
+                    // 市价单 ACK 响应可能不带 avgPrice/executedQty：回查一次真实成交价，
+                    // 让硬止损与 1R 锚定在真实成交价而非标记价（WOOUSDT 复盘缺陷）。
+                    if (ord.avg_price <= 0.0 || ord.executed_qty <= 0.0) && ord.order_id > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        if let Ok(q) = binance.query_order(&sym, ord.order_id).await {
+                            if q.avg_price > 0.0 {
+                                ord.avg_price = q.avg_price;
+                            }
+                            if q.executed_qty > 0.0 {
+                                ord.executed_qty = q.executed_qty;
+                            }
+                        }
+                    }
+                    if ord.avg_price <= 0.0 {
+                        state.log_event(
+                            ts_ms,
+                            "WARN",
+                            &sym,
+                            &sig.sleeve,
+                            format!("[{}] {} 市价开仓未取得成交均价，止损暂按标记价 {:.6} 锚定", sig.sleeve, sym, mark_px),
+                        );
+                    }
                     let fill_px = if ord.avg_price > 0.0 { ord.avg_price } else { mark_px };
                     let fill_qty = if ord.executed_qty > 0.0 { ord.executed_qty } else { qty_req };
                     let fill_notional = fill_qty * fill_px;
