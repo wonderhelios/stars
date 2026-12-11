@@ -1931,4 +1931,153 @@ mod tests {
         assert_eq!(loaded.sleeve_stats["C"].max, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn live_pure_strategy_curve_excludes_manual_trades_and_transfers() {
+        let t0 = 1_750_000_000_000i64;
+        let mut cfg = LimitOcoConfig::default();
+        cfg.mode = "live".into();
+        cfg.capital = 15_000.0;
+        let mut st = LimitOcoState::new_with_config(cfg, t0);
+        st.last_live_sync_ms = t0 + 5 * HOUR_MS;
+        st.last_update = t0 + 5 * HOUR_MS;
+        // Simulate polluted legacy live state: manual trades lost -$651 on Binance,
+        // while strategy made +$400 then -$100 (+$300 realized) + open position net +$51 = +$351.
+        st.pure_strategy_curve = false;
+        st.equity = 14_700.0;
+        st.cash = 14_650.0;
+        st.realized_pnl = 300.0;
+        st.history = vec![
+            (t0, 15_000.0, 0.0),
+            (t0 + HOUR_MS, 14_200.0, 0.2), // manual crash pollution
+            (t0 + 5 * HOUR_MS, 14_700.0, 0.1),
+        ];
+        st.trades = vec![
+            ClosedTrade {
+                sleeve: "A".into(),
+                symbol: "SOLUSDT".into(),
+                side: -1,
+                entry_ts: t0 + 60_000,
+                exit_ts: t0 + 2 * HOUR_MS,
+                hold_hours: 2,
+                entry_px: 100.0,
+                exit_px: 90.0,
+                sl_px: 105.0,
+                tp_px: 90.0,
+                tp2_px: 0.0,
+                sl_pct: 5.0,
+                tp_pct: 10.0,
+                qty: 40.0,
+                notional: 4000.0,
+                risk_usd: 200.0,
+                net_pnl: 400.0,
+                r_mult: 2.0,
+                fee_usd: 2.0,
+                funding_usd: 0.0,
+                expected_exit_px: 90.0,
+                slippage_usd: 0.0,
+                slippage_bps: 0.0,
+                reason: "TP".into(),
+            },
+            ClosedTrade {
+                sleeve: "B".into(),
+                symbol: "DOGEUSDT".into(),
+                side: -1,
+                entry_ts: t0 + 2 * HOUR_MS,
+                exit_ts: t0 + 4 * HOUR_MS,
+                hold_hours: 2,
+                entry_px: 0.20,
+                exit_px: 0.21,
+                sl_px: 0.21,
+                tp_px: 0.19,
+                tp2_px: 0.0,
+                sl_pct: 5.0,
+                tp_pct: 5.0,
+                qty: 10_000.0,
+                notional: 2000.0,
+                risk_usd: 100.0,
+                net_pnl: -100.0,
+                r_mult: -1.0,
+                fee_usd: 1.0,
+                funding_usd: 0.0,
+                expected_exit_px: 0.21,
+                slippage_usd: 0.0,
+                slippage_bps: 0.0,
+                reason: "SL".into(),
+            },
+        ];
+        st.positions.insert(
+            "JCTUSDT".into(),
+            OpenPosition {
+                sleeve: "B".into(),
+                symbol: "JCTUSDT".into(),
+                asset_class: "crypto".into(),
+                side: -1,
+                entry_ts: t0 + 4 * HOUR_MS,
+                last_fund_ts: t0 + 4 * HOUR_MS,
+                entry_px: 1.00,
+                mark_px: 0.95,
+                qty: 1000.0,
+                orig_qty: 1000.0,
+                notional: 950.0,
+                risk_usd: 100.0,
+                sl_px: 1.10,
+                tp_px: 0.90,
+                tp2_px: 0.0,
+                tp1_frac: 1.0,
+                tp1_qty: 1000.0,
+                tp2_qty: 0.0,
+                sl_pct: 10.0,
+                tp_pct: 10.0,
+                max_hold_bars: 96,
+                max_hold_hours: 96,
+                hold_bars: 1,
+                hold_hours: 1,
+                fee_usd: 1.0,
+                funding_usd: 2.0,
+                unreal_pnl: 50.0,
+                unreal_r: 0.5,
+                progress_pct: 50.0,
+                reason: "test".into(),
+                sl_order_id: Some(1),
+                tp_order_id: Some(2),
+                tp2_order_id: None,
+                tp1_filled: false,
+                tp1_fill_px: 0.0,
+                tp1_filled_qty: 0.0,
+                partial_realized_pnl: 0.0,
+                partial_exit_fee: 0.0,
+                is_live: true,
+            },
+        );
+
+        let dir = std::env::temp_dir().join(format!("stars_pure_curve_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("live_state.json");
+        st.save(&path).unwrap();
+
+        let mut loaded = LimitOcoState::load(&path);
+        assert!(loaded.pure_strategy_curve);
+        // Real Binance equity is preserved for margin sizing, while PnL & curve are 100% pure strategy
+        assert!((loaded.equity - 14_700.0).abs() < 1e-6);
+        assert!((loaded.pnl - 351.0).abs() < 1e-6, "got pnl={}", loaded.pnl);
+        assert!((loaded.strategy_equity() - 15_351.0).abs() < 1e-6);
+        assert_eq!(loaded.history.len(), 4);
+        assert!((loaded.history[0].1 - 15_000.0).abs() < 1e-6);
+        assert!((loaded.history[1].1 - 15_400.0).abs() < 1e-6);
+        assert!((loaded.history[2].1 - 15_300.0).abs() < 1e-6);
+        assert!((loaded.history[3].1 - 15_351.0).abs() < 1e-6);
+        // Pure strategy DD is (15400 - 15300) / 15400 = 0.64935%, NOT polluted 5.33% manual DD
+        assert!((loaded.max_dd_pct - (100.0 / 15_400.0 * 100.0)).abs() < 1e-3);
+
+        // Live mark refresh keeps pure-strategy PnL immune to arbitrary wallet cash transfers
+        loaded.cash = 20_000.0; // simulate +$5,350 deposit
+        let mut marks = HashMap::new();
+        marks.insert("JCTUSDT".into(), 0.94); // unreal becomes +60 -> open net +61 -> total +361
+        loaded.recompute_stats(&marks, t0 + 6 * HOUR_MS, true);
+        assert!((loaded.pnl - 361.0).abs() < 1e-6);
+        assert!((loaded.history.last().unwrap().1 - 15_361.0).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

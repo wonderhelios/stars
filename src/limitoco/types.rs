@@ -879,8 +879,12 @@ pub struct LimitOcoState {
     pub positions: BTreeMap<String, OpenPosition>,
     pub pending: BTreeMap<String, PendingOrder>,
     pub cooldowns: BTreeMap<String, i64>,
-    /// `[ts_ms, equity, gross_leverage]`
+    /// `[ts_ms, equity, gross_leverage]` (live mode tracks pure-strategy equity `capital + strategy_pnl`)
     pub history: Vec<(i64, f64, f64)>,
+    /// Whether `history` / `pnl` / `max_dd_pct` have been migrated to the pure-strategy ledger
+    /// (excluding manual exchange trades and deposit/withdrawal transfers).
+    #[serde(default)]
+    pub pure_strategy_curve: bool,
     pub trades: Vec<ClosedTrade>,
     pub events: Vec<ShadowEvent>,
     pub funnel: SignalFunnel,
@@ -962,6 +966,7 @@ impl LimitOcoState {
             pending: BTreeMap::new(),
             cooldowns: BTreeMap::new(),
             history: vec![(ts, cap, 0.0)],
+            pure_strategy_curve: true,
             trades: Vec::new(),
             events: Vec::new(),
             funnel: SignalFunnel::default(),
@@ -995,6 +1000,108 @@ impl LimitOcoState {
         }
     }
 
+    /// Net unrealized + partial/fee/funding PnL of currently open strategy-tracked positions.
+    /// Continuous with `record_closed_trade`: when a position closes, its value transfers 1:1
+    /// from `strategy_open_net_pnl()` into `realized_pnl` with zero jump.
+    pub fn strategy_open_net_pnl(&self) -> f64 {
+        self.positions
+            .values()
+            .map(|p| p.unreal_pnl + p.partial_realized_pnl - p.partial_exit_fee - p.fee_usd + p.funding_usd)
+            .sum()
+    }
+
+    /// Pure strategy cumulative net PnL (closed strategy trades + open strategy positions),
+    /// completely immune to manual exchange trades and deposit/withdrawal transfers.
+    pub fn strategy_pnl(&self) -> f64 {
+        self.realized_pnl + self.strategy_open_net_pnl()
+    }
+
+    /// Pure strategy equity curve value (`capital + strategy_pnl()`).
+    pub fn strategy_equity(&self) -> f64 {
+        self.capital + self.strategy_pnl()
+    }
+
+    /// Equity value plotted on `history` (`strategy_equity()` in live mode; `equity` in shadow mode).
+    pub fn curve_equity(&self) -> f64 {
+        if self.mode == "live" {
+            self.strategy_equity()
+        } else {
+            self.equity
+        }
+    }
+
+    /// One-time migration for legacy live JSON ledgers whose `history` recorded raw Binance
+    /// `total_margin_balance` (polluted by manual trades or transfers). Rebuilds `history`,
+    /// `peak_equity`, `max_dd_pct`, `pnl`, and `pnl_pct` strictly from strategy `trades` + open `positions`.
+    pub fn rebuild_pure_strategy_curve(&mut self) {
+        let cap = self.capital.max(1e-9);
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let round3 = |v: f64| (v * 1000.0).round() / 1000.0;
+
+        let mut sorted_trades: Vec<&ClosedTrade> = self.trades.iter().collect();
+        sorted_trades.sort_by_key(|t| (t.exit_ts, t.entry_ts));
+
+        // Account for any archived trades beyond the 500-trade ring buffer if present
+        let trades_sum: f64 = sorted_trades.iter().map(|t| t.net_pnl).sum();
+        let archived_base = self.realized_pnl - trades_sum;
+        let start_ts = self.started_at.min(
+            sorted_trades
+                .first()
+                .map(|t| t.entry_ts)
+                .unwrap_or(self.started_at),
+        );
+
+        let mut hist: Vec<(i64, f64, f64)> = Vec::with_capacity(sorted_trades.len() + 2);
+        hist.push((start_ts, round2(cap + archived_base), 0.0));
+
+        let mut cum = archived_base;
+        for t in sorted_trades {
+            cum += t.net_pnl;
+            let eq = round2(cap + cum);
+            if let Some(last) = hist.last_mut() {
+                if t.exit_ts <= last.0 {
+                    last.1 = eq;
+                    continue;
+                }
+            }
+            hist.push((t.exit_ts, eq, 0.0));
+        }
+
+        let strat_pnl = self.strategy_pnl();
+        let strat_eq = cap + strat_pnl;
+        let tip_ts = self.last_update.max(hist.last().map(|x| x.0).unwrap_or(start_ts));
+        let tip_pt = (tip_ts, round2(strat_eq), round3(self.gross_leverage));
+        if let Some(last) = hist.last_mut() {
+            if tip_ts <= last.0 {
+                *last = tip_pt;
+            } else {
+                hist.push(tip_pt);
+            }
+        }
+
+        let mut peak = cap;
+        let mut max_dd = 0.0f64;
+        for &(_, eq, _) in &hist {
+            if eq > peak {
+                peak = eq;
+            }
+            if peak > 0.0 {
+                let dd = (peak - eq) / peak * 100.0;
+                if dd > max_dd {
+                    max_dd = dd;
+                }
+            }
+        }
+
+        self.history = hist;
+        self.peak_equity = peak;
+        self.max_dd_pct = max_dd;
+        self.unrealized_pnl = self.positions.values().map(|p| p.unreal_pnl).sum();
+        self.pnl = strat_pnl;
+        self.pnl_pct = strat_pnl / cap * 100.0;
+        self.pure_strategy_curve = true;
+    }
+
     pub fn load(path: &Path) -> Self {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(mut st) = serde_json::from_slice::<Self>(&bytes) {
@@ -1015,6 +1122,11 @@ impl LimitOcoState {
                         ..Default::default()
                     })
                     .max = st.config.sleeve_c_max_pos;
+                if st.mode == "live" && !st.pure_strategy_curve {
+                    st.rebuild_pure_strategy_curve();
+                } else {
+                    st.pure_strategy_curve = true;
+                }
                 st.refresh_credential_status();
                 return st;
             }

@@ -240,21 +240,34 @@ impl LimitOcoState {
             };
         }
 
-        let equity = self.cash + unreal;
         let cap = self.capital.max(1e-9);
-        self.equity = equity;
+        let prev_unreal = self.unrealized_pnl;
         self.unrealized_pnl = unreal;
-        self.pnl = equity - cap;
-        self.pnl_pct = (equity / cap - 1.0) * 100.0;
         self.gross_notional = gross_notional;
         self.net_notional = net_notional;
+
+        let (equity, curve_eq) = if self.mode == "live" && self.last_live_sync_ms > 0 {
+            let live_eq = (self.equity + (unreal - prev_unreal)).max(0.0);
+            let strat_pnl = self.strategy_pnl();
+            let strat_eq = cap + strat_pnl;
+            self.equity = live_eq;
+            self.pnl = strat_pnl;
+            self.pnl_pct = strat_pnl / cap * 100.0;
+            (live_eq, strat_eq)
+        } else {
+            let eq = self.cash + unreal;
+            self.equity = eq;
+            self.pnl = eq - cap;
+            self.pnl_pct = (eq / cap - 1.0) * 100.0;
+            (eq, eq)
+        };
         self.gross_leverage = if equity > 0.0 { gross_notional / equity } else { 0.0 };
 
-        if equity > self.peak_equity {
-            self.peak_equity = equity;
+        if curve_eq > self.peak_equity {
+            self.peak_equity = curve_eq;
         }
         let dd = if self.peak_equity > 0.0 {
-            (self.peak_equity - equity) / self.peak_equity * 100.0
+            (self.peak_equity - curve_eq) / self.peak_equity * 100.0
         } else {
             0.0
         };
@@ -337,7 +350,7 @@ impl LimitOcoState {
         }
 
         if record_history {
-            self.record_history_point(ts_ms, equity, self.gross_leverage);
+            self.record_history_point(ts_ms, curve_eq, self.gross_leverage);
         }
         equity
     }

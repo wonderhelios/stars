@@ -509,9 +509,9 @@ export function createLimitOcoView() {
               </div>
               <div class="ap-hero-num">${fmtUsd(d.equity)}</div>
               <div class="ap-hero-sub">
-                <span class="${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)} (${fmtPct(d.pnl_pct, 2, true)})</span>
+                <span class="${signCls(d.pnl)}">${isLive ? "纯策略 " : ""}${fmtSignedUsd(d.pnl)} (${fmtPct(d.pnl_pct, 2, true)})</span>
                 <span class="sep">·</span>
-                <span class="meta">实时浮盈 <b class="${signCls(d.unrealized_pnl)}">${fmtSignedUsd(d.unrealized_pnl)}</b></span>
+                <span class="meta">${isLive ? "策略浮盈" : "实时浮盈"} <b class="${signCls(d.unrealized_pnl)}">${fmtSignedUsd(d.unrealized_pnl)}</b></span>
                 ${isLive ? `<span class="sep">·</span><span class="meta">可用 ${fmtUsd(d.available_balance, 0)}</span>` : ""}
               </div>
             </div>
@@ -539,7 +539,7 @@ export function createLimitOcoView() {
           <div class="ap-chart-card">
             <div class="ap-chart-head">
               <div>
-                <div class="ap-eyebrow">收益曲线</div>
+                <div class="ap-eyebrow">${isLive ? "纯策略收益曲线" : "收益曲线"}</div>
                 <div class="ap-chart-val ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)}</div>
               </div>
               <div class="ap-seg" id="lo-range">

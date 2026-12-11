@@ -1118,26 +1118,20 @@ async fn reconcile_live(
     // 3. One-shot idempotent repair for any legacy zero-duration bogus MANUAL trade (`entry_ts == exit_ts`)
     repair_zero_duration_manual_trades(state, binance, &acct, filters, ts_ms).await;
 
-    // Recompute derived stats using real Binance equity
+    // Recompute derived stats: keep `state.equity` as real Binance margin balance (for sizing/leverage),
+    // while `pnl`, `pnl_pct`, `unrealized_pnl`, `peak_equity`, `max_dd_pct`, and `history` reflect
+    // ONLY our pure strategy ledger (immune to manual exchange trades and deposit/withdrawal transfers).
+    if !state.pure_strategy_curve {
+        state.rebuild_pure_strategy_curve();
+    }
     state.recompute_stats(mark_prices, ts_ms, false);
     state.equity = live_eq;
-    state.unrealized_pnl = acct.total_unrealized_profit;
-    state.pnl = live_eq - state.capital;
-    state.pnl_pct = if state.capital > 0.0 { state.pnl / state.capital * 100.0 } else { 0.0 };
-    if live_eq > state.peak_equity {
-        state.peak_equity = live_eq;
-    }
-    if state.peak_equity > 0.0 {
-        let dd = (state.peak_equity - live_eq) / state.peak_equity * 100.0;
-        if dd > state.max_dd_pct {
-            state.max_dd_pct = dd;
-        }
-    }
     state.gross_leverage = if live_eq > 0.0 { state.gross_notional / live_eq } else { 0.0 };
 
     let _ = record_history;
-    if live_eq > 0.0 {
-        state.record_history_point(ts_ms, live_eq, state.gross_leverage);
+    let strat_eq = state.strategy_equity();
+    if strat_eq > 0.0 {
+        state.record_history_point(ts_ms, strat_eq, state.gross_leverage);
     }
     Ok(())
 }
