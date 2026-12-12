@@ -260,6 +260,7 @@ mod tests {
                 client_order_id: None,
                 order_qty: 0.0,
                 signal_close: 0.0,
+                risk_mult: 1.0,
             },
         );
 
@@ -379,6 +380,7 @@ mod tests {
             reason: "test".into(),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         };
         assert!(!st.place_pending(short_sig.clone(), 1_735_689_600_000, Some(0.0461)));
         assert!(st.pending.is_empty());
@@ -410,6 +412,7 @@ mod tests {
             reason: "test".into(),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         };
         assert!(!st.place_pending(long_sig, 1_735_689_600_000, Some(99.5)));
         assert!(!st.pending.contains_key("ETHUSDT"));
@@ -438,6 +441,7 @@ mod tests {
             reason: "test".into(),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         };
         // Legitimately placed at 01:00 while mark was 0.04554 (below sell limit)
         assert!(st.place_pending(sig, 1_735_689_600_000, Some(0.04554)));
@@ -489,6 +493,7 @@ mod tests {
             reason: "test_b".into(),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         };
         // Sleeve A short: limit=100, tp=90 -> stays at 100% (90.0)
         let sig_a = SignalOrder {
@@ -511,6 +516,7 @@ mod tests {
             reason: "test_a".into(),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         };
         assert!(st.place_pending(sig_b, 1_735_689_600_000, Some(99.0)));
         assert!(st.place_pending(sig_a, 1_735_689_600_000, Some(99.0)));
@@ -728,6 +734,7 @@ mod tests {
             client_order_id: Some("cid".into()),
             order_qty: 1.0,
             signal_close: 0.0,
+            risk_mult: 1.0,
         };
 
         // Sleeve B max=2, open=1 -> free=1 -> free_2x allows 2 racing pending orders
@@ -1236,6 +1243,7 @@ mod tests {
             client_order_id: Some("cid".into()),
             order_qty: 1.0,
             signal_close: 0.0,
+            risk_mult: 1.0,
         };
 
         // 2 open A shorts -> STILL 1 short slot free (short cap=3) -> free_2x allows 2 racing shorts!
@@ -1352,6 +1360,7 @@ mod tests {
                 client_order_id: None,
                 order_qty: 0.0,
                 signal_close: 0.0,
+                risk_mult: 1.0,
             },
         );
         let mut ac = HashMap::new();
@@ -1425,6 +1434,7 @@ mod tests {
                 client_order_id: None,
                 order_qty: 0.0,
                 signal_close: 0.0,
+                risk_mult: 1.0,
             },
         );
         bm.insert("ETHUSDT".into(), eth_bars.clone());
@@ -1473,6 +1483,7 @@ mod tests {
                 client_order_id: None,
                 order_qty: 0.0,
                 signal_close: 0.0,
+                risk_mult: 1.0,
             },
         );
         eth_bars[352] = Bar1h { open_time_ms: b352_ts, open: 99.2, high: 106.0, low: 90.0, close: 92.0, volume: 1000.0, quote_volume: 100_000.0 };
@@ -1826,6 +1837,7 @@ mod tests {
                 client_order_id: None,
                 order_qty: 0.0,
                 signal_close: 0.0,
+                risk_mult: 1.0,
             },
         );
         let mut marks = HashMap::new();
@@ -2413,5 +2425,106 @@ mod tests {
         cfg.sanitize();
         assert!(cfg.a_risk_per_trade.is_none() && cfg.b_risk_per_trade.is_none());
         assert_eq!(cfg.c_risk_per_trade, Some(0.05));
+    }
+
+    #[test]
+    fn v32_parse_oi_hist_snapshot_is_strictly_causal_and_sorts_unsorted_rows() {
+        let bar_ts = 1_735_689_600_000i64;
+        let bar_close = bar_ts + HOUR_MS;
+        let qv24 = 20_000_000.0;
+        // Deliberately unsorted 5m OI rows, including a future point AFTER bar_close that MUST be ignored!
+        let rows = vec![
+            (bar_close + 300_000, 9_999.0, 999_000_000.0), // future bar -> forbidden
+            (bar_close - 300_000, 1_050.0, 5_000_000.0),  // 5m before close: latest valid snapshot!
+            (bar_close - 6 * HOUR_MS - 300_000, 1_000.0, 4_500_000.0), // 6h prior
+            (bar_close - 3_600_000, 1_020.0, 4_800_000.0),
+        ];
+        let snap = crate::limitoco::signals::parse_oi_hist_snapshot(&rows, bar_close, qv24).unwrap();
+        assert!((snap.oi_chg6.unwrap() - 0.05).abs() < 1e-12);
+        assert!((snap.oi_to_vol24.unwrap() - 0.25).abs() < 1e-12);
+
+        // Stale snapshot (> 2h old) must return None cleanly rather than forward-filling
+        let stale = vec![(bar_close - 3 * HOUR_MS, 1_000.0, 5_000_000.0)];
+        assert!(crate::limitoco::signals::parse_oi_hist_snapshot(&stale, bar_close, qv24).is_none());
+    }
+
+    #[test]
+    fn v32_apply_oi_filter_and_scale_b_halves_risk_and_d_blocks_low_oiv() {
+        let cfg = LimitOcoConfig::default();
+        assert!((cfg.b_oi_surge_chg6_pct - 0.010).abs() < 1e-12);
+        assert!((cfg.b_oi_surge_risk_mult - 0.50).abs() < 1e-12);
+        assert!((cfg.d_min_oi_to_vol24 - 0.12).abs() < 1e-12);
+
+        let mk_sig = |slv: &str| SignalOrder {
+            sleeve: slv.into(),
+            symbol: "TESTUSDT".into(),
+            side: if slv == "B" { -1 } else { 1 },
+            limit_px: 100.0,
+            sl_px: if slv == "B" { 109.0 } else { 90.0 },
+            tp_px: if slv == "B" { 96.4 } else { 0.0 },
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            expire_bars: 12,
+            max_hold_bars: 96,
+            score: 1.0,
+            sl_pct: 0.09,
+            tp_pct: 0.036,
+            signal_close: 100.0,
+            atr24: 2.0,
+            funding_rate: 0.0001,
+            reason: "base".into(),
+            is_market_entry: slv == "D",
+            ema_exit_px: 0.0,
+            risk_mult: 1.0,
+        };
+
+        // 1. Sleeve B with 6h OI +2.5% (> +1.0%) -> scaled to 0.50x
+        let mut sig_b_surge = mk_sig("B");
+        let snap_surge = OiMetricsSnapshot { oi_chg6: Some(0.025), oi_to_vol24: Some(0.30), oi_usd: Some(3e6) };
+        let res = crate::limitoco::signals::apply_oi_filter_and_scale(&cfg, &mut sig_b_surge, Some(&snap_surge)).unwrap();
+        assert!(res.is_some());
+        assert!((sig_b_surge.risk_mult - 0.50).abs() < 1e-12);
+
+        // 2. Sleeve B with 6h OI +0.4% (<= +1.0%) -> stays 1.0x
+        let mut sig_b_calm = mk_sig("B");
+        let snap_calm = OiMetricsSnapshot { oi_chg6: Some(0.004), oi_to_vol24: Some(0.30), oi_usd: Some(3e6) };
+        let res2 = crate::limitoco::signals::apply_oi_filter_and_scale(&cfg, &mut sig_b_calm, Some(&snap_calm)).unwrap();
+        assert!(res2.is_none());
+        assert!((sig_b_calm.risk_mult - 1.0).abs() < 1e-12);
+
+        // 3. Sleeve D with OI/Vol 0.08 (< 0.12) -> blocked; with 0.25 -> passes
+        let mut sig_d_low = mk_sig("D");
+        let snap_low = OiMetricsSnapshot { oi_chg6: Some(0.0), oi_to_vol24: Some(0.08), oi_usd: Some(1e6) };
+        assert_eq!(
+            crate::limitoco::signals::apply_oi_filter_and_scale(&cfg, &mut sig_d_low, Some(&snap_low)),
+            Err("d_oi_blocked")
+        );
+        let mut sig_d_ok = mk_sig("D");
+        let snap_ok = OiMetricsSnapshot { oi_chg6: Some(0.0), oi_to_vol24: Some(0.25), oi_usd: Some(5e6) };
+        assert!(crate::limitoco::signals::apply_oi_filter_and_scale(&cfg, &mut sig_d_ok, Some(&snap_ok)).is_ok());
+
+        // 4. Fail open safely when OI snapshot is unavailable
+        let mut sig_d_none = mk_sig("D");
+        assert!(crate::limitoco::signals::apply_oi_filter_and_scale(&cfg, &mut sig_d_none, None).is_ok());
+    }
+
+    #[test]
+    fn v32_legacy_json_without_oi_fields_defaults_seamlessly() {
+        let legacy_cfg = json!({"mode": "live", "risk_tier": "smooth+", "risk_per_trade": 0.008});
+        let mut cfg: LimitOcoConfig = serde_json::from_value(legacy_cfg).unwrap();
+        cfg.sanitize();
+        assert!((cfg.b_oi_surge_chg6_pct - 0.010).abs() < 1e-12);
+        assert!((cfg.b_oi_surge_risk_mult - 0.50).abs() < 1e-12);
+        assert!((cfg.d_min_oi_to_vol24 - 0.12).abs() < 1e-12);
+
+        let legacy_pend = json!({
+            "sleeve": "B", "symbol": "JCTUSDT", "side": -1,
+            "limit_px": 0.000863, "mark_px": 0.00086, "dist_to_fill_pct": 0.3,
+            "sl_px": 0.000986, "tp_px": 0.000813, "sl_pct": 14.2, "tp_pct": 5.8,
+            "expire_hours": 12, "max_hold_bars": 96, "age_hours": 1, "score": 0.1,
+            "funding_bp": 1.0, "created_ts": 1700000000000i64, "reason": "legacy"
+        });
+        let p: PendingOrder = serde_json::from_value(legacy_pend).unwrap();
+        assert!((p.effective_risk_mult() - 1.0).abs() < 1e-12);
     }
 }

@@ -9,7 +9,8 @@ use super::binance::{
     make_client_oid, round_price, round_qty_floor, BinanceClient, BinanceCredentials,
     BinanceOrder, BinanceTradeFill, LivePreflightReport, RoundMode, SymbolFilter, CLIENT_OID_PREFIX,
 };
-use super::feed::{build_binance_http, fapi_base};
+use super::feed::{build_binance_http, fapi_base, fetch_symbol_oi_snapshot};
+use super::signals::{apply_oi_filter_and_scale, closed_qv24_usd};
 use super::{Bar1h, LimitOcoState, OpenPosition, PendingOrder, SignalOrder, HOUR_MS};
 use anyhow::{bail, Result};
 use std::collections::{HashMap, HashSet};
@@ -1602,7 +1603,8 @@ async fn submit_live_signals(
 
         let size_base = if state.config.compounding { equity } else { state.capital };
         let risk_scale = state.config.risk_scale_for(&sig.sleeve, sl_dist);
-        let risk_usd = size_base * state.config.risk_per_trade_for(&sig.sleeve) * risk_scale;
+        let risk_mult = sig.effective_risk_mult();
+        let risk_usd = size_base * state.config.risk_per_trade_for(&sig.sleeve) * risk_scale * risk_mult;
         let notional = (risk_usd / sl_dist).min(size_base * state.config.max_pos_lev);
         if state.gross_notional + batch_notional + notional > equity * state.config.max_total_gross_lev {
             continue;
@@ -1674,8 +1676,13 @@ async fn submit_live_signals(
                 } else {
                     format!("TP +{:.1}%", sig.tp_pct * 100.0)
                 };
-                let scale_desc = if (risk_scale - 1.0).abs() > 0.005 {
-                    format!(" · 权重 {:.2}R", risk_scale)
+                let combined_scale = risk_scale * risk_mult;
+                let scale_desc = if (combined_scale - 1.0).abs() > 0.005 {
+                    if (risk_mult - 1.0).abs() > 0.005 {
+                        format!(" · 权重 {:.2}R (OI缩仓{:.2}x)", combined_scale, risk_mult)
+                    } else {
+                        format!(" · 权重 {:.2}R", risk_scale)
+                    }
                 } else {
                     String::new()
                 };
@@ -1715,6 +1722,7 @@ async fn submit_live_signals(
                         client_order_id: Some(coid),
                         order_qty: qty,
                         signal_close: sig.signal_close,
+                        risk_mult,
                     },
                 );
             }
@@ -1816,6 +1824,68 @@ async fn execute_live_sleeve_d_exits(
     }
 }
 
+/// Query `/futures/data/openInterestHist` only for live Sleeve B/D candidates that already passed
+/// K-line + funding rules, applying V3.2 B 6h-OI scaling and D OI/24hVol filtering (fail-open on network errors).
+async fn apply_live_oi_rules(
+    state: &mut LimitOcoState,
+    http: &reqwest::Client,
+    base: &str,
+    bar_ts: i64,
+    bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+    signals: Vec<SignalOrder>,
+    ts_ms: i64,
+) -> Vec<SignalOrder> {
+    let mut out = Vec::with_capacity(signals.len());
+    let bar_close_ms = bar_ts + HOUR_MS;
+    for mut sig in signals {
+        let needs_b = sig.sleeve == "B" && state.config.b_oi_surge_chg6_pct > 0.0;
+        let needs_d = sig.sleeve == "D" && state.config.d_min_oi_to_vol24 > 0.0;
+        if !needs_b && !needs_d {
+            out.push(sig);
+            continue;
+        }
+        let qv24 = bars_by_sym
+            .get(&sig.symbol)
+            .map(|b| closed_qv24_usd(b, bar_ts))
+            .unwrap_or(0.0);
+        let snap = fetch_symbol_oi_snapshot(http, base, &sig.symbol, bar_close_ms, qv24).await;
+        if snap.is_none() {
+            state.log_event(
+                ts_ms,
+                "WARN",
+                &sig.symbol,
+                &sig.sleeve,
+                format!("[{}] {} 无法取得币安 OI 历史，按安全默认放行/1.0x 执行", sig.sleeve, sig.symbol),
+            );
+            out.push(sig);
+            continue;
+        }
+        match apply_oi_filter_and_scale(&state.config, &mut sig, snap.as_ref()) {
+            Ok(Some(msg)) => {
+                state.log_event(ts_ms, "INFO", &sig.symbol, &sig.sleeve, msg);
+                out.push(sig);
+            }
+            Ok(None) => out.push(sig),
+            Err(_) => {
+                state.funnel.d_oi_blocked += 1;
+                state.log_event(
+                    ts_ms,
+                    "INFO",
+                    &sig.symbol,
+                    &sig.sleeve,
+                    format!(
+                        "[D] 过滤 {} 实盘开仓：存量 OI/24h成交额 ({:.3}) < {:.2}（低存量伪突破）",
+                        sig.symbol,
+                        snap.as_ref().and_then(|s| s.oi_to_vol24).unwrap_or(0.0),
+                        state.config.d_min_oi_to_vol24
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
+
 pub(super) async fn step_live_hourly(
     state: &mut LimitOcoState,
     http: &reqwest::Client,
@@ -1851,6 +1921,11 @@ pub(super) async fn step_live_hourly(
         asset_class_by_sym,
         allow_new,
     );
+    let signals = if !signals.is_empty() {
+        apply_live_oi_rules(state, http, base, latest_closed_bar_ts, bars_by_sym, signals, now).await
+    } else {
+        signals
+    };
     state.last_bar_ms = latest_closed_bar_ts;
 
     if was_cold && !allow_new {

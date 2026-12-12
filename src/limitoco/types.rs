@@ -97,15 +97,15 @@ pub fn tier_presets() -> Vec<RiskTierPreset> {
             a_risk_per_trade: None, b_risk_per_trade: None, c_risk_per_trade: None,
             d_risk_per_trade: None, d_max_pos_lev: None, d_max_gross_lev: None,
         },
-        // V3.1 跨袖再平衡预设（35m 严格因果回测 Stress 口径，w4_strict_verify.py）
-        smooth_preset("smooth", "旗舰慢涨 A0.6/B0.8/C1.0/D0.6", [0.006, 0.008, 0.010, 0.006], 1.88, 5.0, 1.0, 2.5, 110.1, 717.0, 11.3, 2.941),
-        smooth_preset("smooth+", "稳健成长 A0.8/B1.0/C1.2/D0.8", [0.008, 0.010, 0.012, 0.008], 2.25, 6.0, 1.2, 2.8, 159.0, 1377.0, 14.5, 2.906),
-        smooth_preset("rp24", "风险平价 A0.35/B0.9/C1.35/D0.6", [0.0035, 0.009, 0.0135, 0.006], 2.53, 6.75, 1.0, 2.5, 93.2, 544.0, 10.7, 3.032),
+        // V3.2 跨袖再平衡预设（35m 严格因果回测 Stress 口径，verify_dir2_final.py 含 B 6h-OI 缩半仓 + D OI/Vol≥0.12）
+        smooth_preset("smooth", "旗舰慢涨 A0.6/B0.8/C1.0/D0.6", [0.006, 0.008, 0.010, 0.006], 1.88, 5.0, 1.0, 2.5, 122.6, 862.4, 9.56, -3.56, 3.228),
+        smooth_preset("smooth+", "稳健成长 A0.8/B1.0/C1.2/D0.8", [0.008, 0.010, 0.012, 0.008], 2.25, 6.0, 1.2, 2.8, 179.6, 1733.7, 12.64, -4.54, 3.185),
+        smooth_preset("rp24", "风险平价 A0.35/B0.9/C1.35/D0.6", [0.0035, 0.009, 0.0135, 0.006], 2.53, 6.75, 1.0, 2.5, 93.2, 544.0, 10.7, -3.2, 3.032),
     ]
 }
 
 #[allow(clippy::too_many_arguments)]
-fn smooth_preset(id: &str, label: &str, r: [f64; 4], mpl: f64, mgl: f64, dmpl: f64, dmgl: f64, ann: f64, ret: f64, dd: f64, sh: f64) -> RiskTierPreset {
+fn smooth_preset(id: &str, label: &str, r: [f64; 4], mpl: f64, mgl: f64, dmpl: f64, dmgl: f64, ann: f64, ret: f64, dd: f64, wd: f64, sh: f64) -> RiskTierPreset {
     RiskTierPreset {
         id: id.into(),
         label: label.into(),
@@ -115,7 +115,7 @@ fn smooth_preset(id: &str, label: &str, r: [f64; 4], mpl: f64, mgl: f64, dmpl: f
         bt_ann_pct: ann,
         bt_ret_35m_pct: ret,
         bt_max_dd_pct: dd,
-        bt_worst_day_pct: 0.0,
+        bt_worst_day_pct: wd,
         bt_sharpe: sh,
         a_risk_per_trade: Some(r[0]),
         b_risk_per_trade: Some(r[1]),
@@ -177,6 +177,10 @@ fn d_b_btc_surge_guard_pct() -> f64 { 0.02 }
 fn d_a_vol_mult() -> f64 { 1.20 }
 fn d_b_rsi2_min() -> f64 { 87.5 }
 fn d_b_inv_sl_ref() -> f64 { 0.09 }
+fn d_b_oi_surge_chg6() -> f64 { 0.010 }
+fn d_b_oi_surge_mult() -> f64 { 0.50 }
+fn d_d_min_oi_to_vol24() -> f64 { 0.12 }
+fn d_one() -> f64 { 1.0 }
 fn d_b_pend_runaway_frac() -> f64 { 0.60 }
 fn d_top_n() -> usize { 80 }
 fn d_min_vol() -> f64 { 15_000_000.0 }
@@ -338,6 +342,15 @@ pub struct LimitOcoConfig {
     /// 策略 B 连续反比波动率仓位基准 SL 比例（V2.5 M2_D_C3 默认 0.09，权重 `clip(ref / SL%, 0.50, 1.25)`；设为 0 关闭）。
     #[serde(default = "d_b_inv_sl_ref")]
     pub b_inv_sl_ref: f64,
+    /// 策略 B 近 6h 币本位持仓量 (OI) 暴增阈值（V3.2 默认 0.010 即 +1.0%；超出则按 `b_oi_surge_risk_mult` 缩仓；设为 0 关闭）。
+    #[serde(default = "d_b_oi_surge_chg6")]
+    pub b_oi_surge_chg6_pct: f64,
+    /// 策略 B 触发 6h OI 暴增时的风险缩放倍数（V3.2 默认 0.50x）。
+    #[serde(default = "d_b_oi_surge_mult")]
+    pub b_oi_surge_risk_mult: f64,
+    /// 策略 D 最小存量持仓杠杆密度（OI市值 / 24h成交额，V3.2 默认 0.12，过滤低 OI 伪突破；设为 0 关闭）。
+    #[serde(default = "d_d_min_oi_to_vol24")]
+    pub d_min_oi_to_vol24: f64,
     /// Sleeve B 挂单半途跑飞撤单阈值（占 TP 距离比例，默认 0.60；Sleeve A 固定 1.0）。
     #[serde(default = "d_b_pend_runaway_frac")]
     pub b_pend_runaway_frac: f64,
@@ -429,6 +442,9 @@ impl Default for LimitOcoConfig {
             a_vol_mult: d_a_vol_mult(),
             b_rsi2_min: d_b_rsi2_min(),
             b_inv_sl_ref: d_b_inv_sl_ref(),
+            b_oi_surge_chg6_pct: d_b_oi_surge_chg6(),
+            b_oi_surge_risk_mult: d_b_oi_surge_mult(),
+            d_min_oi_to_vol24: d_d_min_oi_to_vol24(),
             b_pend_runaway_frac: d_b_pend_runaway_frac(),
             top_n_liquid: d_top_n(),
             min_daily_vol_usd: d_min_vol(),
@@ -647,6 +663,18 @@ impl LimitOcoConfig {
             self.d_max_sl_pct = d_d_max_sl();
         }
         self.d_max_sl_pct = self.d_max_sl_pct.clamp(self.d_min_sl_pct + 0.02, 0.35);
+        if !self.b_oi_surge_chg6_pct.is_finite() || self.b_oi_surge_chg6_pct < 0.0 {
+            self.b_oi_surge_chg6_pct = d_b_oi_surge_chg6();
+        }
+        self.b_oi_surge_chg6_pct = self.b_oi_surge_chg6_pct.clamp(0.0, 0.50);
+        if !self.b_oi_surge_risk_mult.is_finite() || self.b_oi_surge_risk_mult <= 0.0 {
+            self.b_oi_surge_risk_mult = d_b_oi_surge_mult();
+        }
+        self.b_oi_surge_risk_mult = self.b_oi_surge_risk_mult.clamp(0.10, 1.0);
+        if !self.d_min_oi_to_vol24.is_finite() || self.d_min_oi_to_vol24 < 0.0 {
+            self.d_min_oi_to_vol24 = d_d_min_oi_to_vol24();
+        }
+        self.d_min_oi_to_vol24 = self.d_min_oi_to_vol24.clamp(0.0, 2.0);
         self.d_ema_exit_period = self.d_ema_exit_period.clamp(8, 72);
         self.d_ema_min_hold = self.d_ema_min_hold.clamp(1, 48);
         self.d_max_hold_hours = self.d_max_hold_hours.clamp(24, 336);
@@ -928,9 +956,20 @@ pub struct PendingOrder {
     /// 信号触发时的已收盘 K 线价格（供策略 C 以信号收盘价而非深挂单价锚定跑飞撤单阈值）。
     #[serde(default)]
     pub signal_close: f64,
+    /// V3.2 信号级风险乘数（例如 B 6h OI 暴增缩仓为 0.50x，默认 1.0）。
+    #[serde(default = "d_one")]
+    pub risk_mult: f64,
 }
 
 impl PendingOrder {
+    pub fn effective_risk_mult(&self) -> f64 {
+        if self.risk_mult.is_finite() && self.risk_mult > 0.0 {
+            self.risk_mult.clamp(0.10, 2.0)
+        } else {
+            1.0
+        }
+    }
+
     pub fn has_ladder(&self) -> bool {
         self.tp2_px > 0.0
             && (self.tp2_px - self.tp_px).abs() > 1e-12
@@ -1021,6 +1060,8 @@ pub struct SignalFunnel {
     #[serde(default)]
     pub d_sl_rejected: u64,
     #[serde(default)]
+    pub d_oi_blocked: u64,
+    #[serde(default)]
     pub d_entered: u64,
     pub filled: u64,
     pub expired: u64,
@@ -1054,9 +1095,27 @@ pub struct SignalOrder {
     pub is_market_entry: bool,
     #[serde(default)]
     pub ema_exit_px: f64,
+    /// V3.2 信号级风险乘数（B 6h OI 暴增缩仓为 0.50x，默认 1.0）。
+    #[serde(default = "d_one")]
+    pub risk_mult: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct OiMetricsSnapshot {
+    pub oi_chg6: Option<f64>,
+    pub oi_to_vol24: Option<f64>,
+    pub oi_usd: Option<f64>,
 }
 
 impl SignalOrder {
+    pub fn effective_risk_mult(&self) -> f64 {
+        if self.risk_mult.is_finite() && self.risk_mult > 0.0 {
+            self.risk_mult.clamp(0.10, 2.0)
+        } else {
+            1.0
+        }
+    }
+
     pub fn has_ladder(&self) -> bool {
         self.tp2_px > 0.0
             && (self.tp2_px - self.tp_px).abs() > 1e-12
@@ -1224,7 +1283,7 @@ impl LimitOcoState {
             "",
             "",
             format!(
-                "初始化 Limit-OCO V3.1 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R) · 策略D {:.1}%R",
+                "初始化 Limit-OCO V3.2 ({}) · 本金 ${:.0} · 档位 {} ({:.1}%R) · 策略D {:.1}%R",
                 if cfg.mode == "live" { "实盘" } else { "影子" },
                 cap,
                 cfg.risk_tier,

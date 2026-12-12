@@ -135,6 +135,9 @@ mod web_tests {
                             "enabled_d": true,
                             "sleeve_d_max_pos": 2,
                             "d_risk_per_trade": 0.005,
+                            "b_oi_surge_chg6_pct": 0.012,
+                            "b_oi_surge_risk_mult": 0.45,
+                            "d_min_oi_to_vol24": 0.13,
                             "d_top_n_liquid": 150,
                             "d_max_funding_bp": -0.75,
                             "d_ema_exit_period": 18,
@@ -169,6 +172,9 @@ mod web_tests {
         assert_eq!(sv["config"]["enabled_d"], true);
         assert_eq!(sv["config"]["sleeve_d_max_pos"], 2);
         assert_eq!(sv["config"]["d_risk_per_trade"], 0.005);
+        assert_eq!(sv["config"]["b_oi_surge_chg6_pct"], 0.012);
+        assert_eq!(sv["config"]["b_oi_surge_risk_mult"], 0.45);
+        assert_eq!(sv["config"]["d_min_oi_to_vol24"], 0.13);
         assert!(sv["config"]["a_risk_per_trade"].is_null());
         assert_eq!(sv["config"]["d_top_n_liquid"], 150);
         assert_eq!(sv["config"]["d_max_funding_bp"], -0.75);
@@ -360,6 +366,7 @@ mod web_tests {
                     client_order_id: Some("stars_e_b_LITUSDT_1".into()),
                     order_qty: 10.0,
                     signal_close: 1.95,
+                    risk_mult: 1.0,
                 },
             );
         }

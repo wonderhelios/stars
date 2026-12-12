@@ -1,8 +1,8 @@
 //! Contract classification, strictly causal indicators, and Sleeve A / B / C / D signal detectors.
 
 use super::{
-    Bar1h, BtcRegime, CandidateRadarRow, LimitOcoConfig, SignalOrder, COMMODITY_SYMBOLS, HOUR_MS,
-    STABLE_OR_FX_EXCLUDED, US_STOCK_SYMBOLS,
+    Bar1h, BtcRegime, CandidateRadarRow, LimitOcoConfig, OiMetricsSnapshot, SignalOrder,
+    COMMODITY_SYMBOLS, HOUR_MS, STABLE_OR_FX_EXCLUDED, US_STOCK_SYMBOLS,
 };
 use serde_json::Value;
 
@@ -442,6 +442,7 @@ pub fn detect_sleeve_a(
             reason: format!("{tag} · 量比{vol_ratio:.2}x · 费率{:+.2}bp", fr * 10_000.0),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         }),
         "ok",
     )
@@ -527,6 +528,7 @@ pub fn detect_sleeve_b(
             ),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         }),
         "ok",
     )
@@ -618,6 +620,7 @@ pub fn detect_sleeve_c(
             ),
             is_market_entry: false,
             ema_exit_px: 0.0,
+            risk_mult: 1.0,
         }),
         "ok",
     )
@@ -716,6 +719,7 @@ pub fn detect_sleeve_d(
             ),
             is_market_entry: true,
             ema_exit_px,
+            risk_mult: 1.0,
         }),
         "ok",
     )
@@ -1063,5 +1067,109 @@ pub(crate) fn build_candidate_radar(
     rows.truncate(20);
 
     (rows, ready_count, near_count)
+}
+
+/// Compute strictly closed-bar rolling 24h USD quote volume ending at `bar_ts` inclusive.
+pub(crate) fn closed_qv24_usd(bars: &[Bar1h], bar_ts: i64) -> f64 {
+    let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) else {
+        return 0.0;
+    };
+    let start = idx.saturating_sub(23);
+    bars[start..=idx].iter().map(|b| b.quote_volume).sum()
+}
+
+/// Parse `(timestamp_ms, sum_open_interest, sum_open_interest_value)` rows into a strictly causal
+/// snapshot at `<= bar_close_ms`, requiring at most 2h staleness and 2h tolerance around `t - 6h`.
+pub(crate) fn parse_oi_hist_snapshot(
+    rows: &[(i64, f64, f64)],
+    bar_close_ms: i64,
+    qv24_usd: f64,
+) -> Option<OiMetricsSnapshot> {
+    if rows.is_empty() {
+        return None;
+    }
+    let mut sorted = rows.to_vec();
+    sorted.sort_by_key(|r| r.0);
+
+    // Strictly <= bar_close_ms and within 2h staleness (never forward-fill multi-day stale OI).
+    let pos_now = sorted.partition_point(|r| r.0 <= bar_close_ms);
+    if pos_now == 0 {
+        return None;
+    }
+    let r_now = sorted[pos_now - 1];
+    if bar_close_ms - r_now.0 > 2 * HOUR_MS {
+        return None;
+    }
+
+    let target_6h = r_now.0 - 6 * HOUR_MS;
+    let pos_6h = sorted.partition_point(|r| r.0 <= target_6h);
+    let oi_chg6 = if pos_6h > 0 {
+        let r_6h = sorted[pos_6h - 1];
+        if target_6h - r_6h.0 <= 2 * HOUR_MS
+            && r_6h.1.is_finite()
+            && r_6h.1 > 1e-12
+            && r_now.1.is_finite()
+            && r_now.1 > 0.0
+        {
+            Some(r_now.1 / r_6h.1 - 1.0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let oi_usd = (r_now.2.is_finite() && r_now.2 > 0.0).then_some(r_now.2);
+    let oi_to_vol24 = match oi_usd {
+        Some(v) if qv24_usd.is_finite() && qv24_usd > 1e4 => Some(v / qv24_usd),
+        _ => None,
+    };
+
+    Some(OiMetricsSnapshot {
+        oi_chg6,
+        oi_to_vol24,
+        oi_usd,
+    })
+}
+
+/// Apply verified V3.2 OI rules to a candidate `SignalOrder` (fail-open if snapshot is unavailable):
+/// - Sleeve B: if `oi_chg6 > cfg.b_oi_surge_chg6_pct`, scale `sig.risk_mult` to `cfg.b_oi_surge_risk_mult`.
+/// - Sleeve D: if `oi_to_vol24 < cfg.d_min_oi_to_vol24`, reject with `Err("d_oi_blocked")`.
+pub(crate) fn apply_oi_filter_and_scale(
+    cfg: &LimitOcoConfig,
+    sig: &mut SignalOrder,
+    snap: Option<&OiMetricsSnapshot>,
+) -> Result<Option<String>, &'static str> {
+    if sig.sleeve == "B" && cfg.b_oi_surge_chg6_pct > 0.0 {
+        if let Some(chg6) = snap.and_then(|s| s.oi_chg6) {
+            if chg6.is_finite() && chg6 > cfg.b_oi_surge_chg6_pct {
+                sig.risk_mult = cfg.b_oi_surge_risk_mult;
+                sig.reason = format!(
+                    "{} · 6hOI {:+.1}%→{:.2}x",
+                    sig.reason,
+                    chg6 * 100.0,
+                    cfg.b_oi_surge_risk_mult
+                );
+                return Ok(Some(format!(
+                    "[B] {} 6h 币本位 OI 暴增 {:+.1}% (> +{:.1}%)，单笔风险自动缩减至 {:.2}x",
+                    sig.symbol,
+                    chg6 * 100.0,
+                    cfg.b_oi_surge_chg6_pct * 100.0,
+                    cfg.b_oi_surge_risk_mult
+                )));
+            }
+        }
+    }
+    if sig.sleeve == "D" && cfg.d_min_oi_to_vol24 > 0.0 {
+        if let Some(oiv) = snap.and_then(|s| s.oi_to_vol24) {
+            if oiv.is_finite() && oiv < cfg.d_min_oi_to_vol24 {
+                return Err("d_oi_blocked");
+            }
+            if oiv.is_finite() {
+                sig.reason = format!("{} · OI/Vol {:.2}", sig.reason, oiv);
+            }
+        }
+    }
+    Ok(None)
 }
 

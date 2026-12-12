@@ -1,11 +1,12 @@
 //! Offline-testable Limit-OCO shadow ledger & 60s intrabar execution state machine.
 
 use super::signals::{
-    build_btc_regime, build_candidate_radar, compute_indicators, detect_sleeve_a, detect_sleeve_b,
-    detect_sleeve_c, detect_sleeve_d, ema_vec, snap_hour, strict_funding_sum, SeriesIndicators,
+    apply_oi_filter_and_scale, build_btc_regime, build_candidate_radar, compute_indicators,
+    detect_sleeve_a, detect_sleeve_b, detect_sleeve_c, detect_sleeve_d, ema_vec, snap_hour,
+    strict_funding_sum, SeriesIndicators,
 };
 use super::{
-    Bar1h, ClosedTrade, LimitOcoState, OpenPosition, PendingOrder, SignalOrder,
+    Bar1h, ClosedTrade, LimitOcoState, OiMetricsSnapshot, OpenPosition, PendingOrder, SignalOrder,
     SleeveStat, UniversePreviewRow, COMMODITY_SYMBOLS, DAY_MS, HOUR_MS,
 };
 use std::collections::HashMap;
@@ -453,6 +454,7 @@ impl LimitOcoState {
         self.process_closed_bar_with_opts(bar_ts, bars_by_sym, funding_by_sym, asset_class_by_sym, live_marks, true);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn process_closed_bar_with_opts(
         &mut self,
         bar_ts: i64,
@@ -461,6 +463,28 @@ impl LimitOcoState {
         asset_class_by_sym: &HashMap<String, String>,
         live_marks: Option<&HashMap<String, f64>>,
         allow_new_signals: bool,
+    ) {
+        self.process_closed_bar_with_oi(
+            bar_ts,
+            bars_by_sym,
+            funding_by_sym,
+            asset_class_by_sym,
+            live_marks,
+            allow_new_signals,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_closed_bar_with_oi(
+        &mut self,
+        bar_ts: i64,
+        bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+        funding_by_sym: &HashMap<String, Vec<(i64, f64)>>,
+        asset_class_by_sym: &HashMap<String, String>,
+        live_marks: Option<&HashMap<String, f64>>,
+        allow_new_signals: bool,
+        oi_by_sym: Option<&HashMap<String, OiMetricsSnapshot>>,
     ) {
         self.roll_daily_breaker(bar_ts);
         let bar_close_ms = bar_ts + HOUR_MS;
@@ -647,7 +671,8 @@ impl LimitOcoState {
                 let size_base = if self.config.compounding { equity } else { self.capital };
                 let risk_usd = size_base
                     * self.config.risk_per_trade_for(&pend.sleeve)
-                    * self.config.risk_scale_for(&pend.sleeve, sl_dist);
+                    * self.config.risk_scale_for(&pend.sleeve, sl_dist)
+                    * pend.effective_risk_mult();
                 let notional = (risk_usd / sl_dist).min(size_base * self.config.max_pos_lev);
                 if gross_notional + notional > equity * self.config.max_total_gross_lev {
                     continue;
@@ -901,7 +926,11 @@ impl LimitOcoState {
                             "ok" => { self.funnel.b_raw_rip += 1; }
                             _ => {}
                         }
-                        if let Some(s) = sig {
+                        if let Some(mut s) = sig {
+                            let snap = oi_by_sym.and_then(|m| m.get(sym));
+                            if let Ok(Some(msg)) = apply_oi_filter_and_scale(&self.config, &mut s, snap) {
+                                self.log_event(bar_close_ms, "INFO", sym, "B", msg);
+                            }
                             cands.push(s);
                         }
                     }
@@ -985,8 +1014,30 @@ impl LimitOcoState {
                             "ok" => { self.funnel.d_raw_breakout += 1; }
                             _ => {}
                         }
-                        if let Some(s) = sig {
-                            cands.push(s);
+                        if let Some(mut s) = sig {
+                            let snap = oi_by_sym.and_then(|m| m.get(sym));
+                            match apply_oi_filter_and_scale(&self.config, &mut s, snap) {
+                                Ok(Some(msg)) => {
+                                    self.log_event(bar_close_ms, "INFO", sym, "D", msg);
+                                    cands.push(s);
+                                }
+                                Ok(None) => cands.push(s),
+                                Err(_) => {
+                                    self.funnel.d_oi_blocked += 1;
+                                    self.log_event(
+                                        bar_close_ms,
+                                        "INFO",
+                                        sym,
+                                        "D",
+                                        format!(
+                                            "[D] 过滤 {}：存量 OI/24h成交额 ({:.3}) < {:.2}（低存量伪突破）",
+                                            sym,
+                                            snap.and_then(|x| x.oi_to_vol24).unwrap_or(0.0),
+                                            self.config.d_min_oi_to_vol24
+                                        ),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1147,6 +1198,7 @@ impl LimitOcoState {
                 sig.reason
             ),
         );
+        let risk_mult = sig.effective_risk_mult();
         self.pending.insert(
             sig.symbol.clone(),
             PendingOrder {
@@ -1173,6 +1225,7 @@ impl LimitOcoState {
                 client_order_id: None,
                 order_qty: 0.0,
                 signal_close: sig.signal_close,
+                risk_mult,
             },
         );
         true
@@ -1419,6 +1472,80 @@ impl LimitOcoState {
         out
     }
 
+    /// Lightweight pre-scan returning only symbols that currently pass Sleeve B or D K-line+funding
+    /// rules on `bar_ts` (`0..5` coins per hour) so Shadow mode fetches Binance OI history only for those.
+    pub(super) fn preview_bd_oi_symbols(
+        &self,
+        bar_ts: i64,
+        bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+        funding_by_sym: &HashMap<String, Vec<(i64, f64)>>,
+        asset_class_by_sym: &HashMap<String, String>,
+    ) -> Vec<String> {
+        let bar_close_ms = bar_ts + HOUR_MS;
+        let mut sliced: HashMap<String, (&[Bar1h], SeriesIndicators, usize)> = HashMap::new();
+        for (sym, bars) in bars_by_sym {
+            if let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) {
+                let s = &bars[..=idx];
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                let ind = compute_indicators(s, fev, self.config.split_jump_pct, self.config.split_block_hours);
+                sliced.insert(sym.clone(), (s, ind, idx));
+            }
+        }
+        let Some((btc_bars, btc_ind, bi)) = sliced.get("BTCUSDT") else {
+            return Vec::new();
+        };
+        let btc_ctx = build_btc_regime(btc_bars, btc_ind, *bi, bar_ts, &self.config);
+
+        let mut scored: Vec<(f64, String)> = Vec::new();
+        let mut scored_d: Vec<(f64, String)> = Vec::new();
+        for (sym, (_, ind, idx)) in &sliced {
+            if *idx >= 340 && !ind.split_block[*idx] {
+                let dqv7 = ind.avg_daily_qv7[*idx];
+                if dqv7 >= self.config.min_daily_vol_usd {
+                    scored.push((dqv7, sym.clone()));
+                }
+                let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                if cls == "crypto"
+                    && !matches!(sym.as_str(), "BTCUSDT" | "ETHUSDT")
+                    && dqv7 >= self.config.d_min_daily_vol_usd
+                {
+                    scored_d.push((dqv7, sym.clone()));
+                }
+            }
+        }
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
+        scored_d.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
+        let top_liquid: Vec<String> = scored.into_iter().take(self.config.top_n_liquid).map(|x| x.1).collect();
+        let top_d: Vec<String> = scored_d.into_iter().take(self.config.d_top_n_liquid).map(|x| x.1).collect();
+
+        let mut syms = Vec::new();
+        if self.config.enabled_b && self.config.b_oi_surge_chg6_pct > 0.0 {
+            for sym in &top_liquid {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) { continue; }
+                if self.cooldowns.get(&format!("B:{sym}")).copied().unwrap_or(0) > bar_close_ms { continue; }
+                if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                    if detect_sleeve_b(sym, s_bars, ind, *idx, &btc_ctx, &self.config).0.is_some() {
+                        syms.push(sym.clone());
+                    }
+                }
+            }
+        }
+        if self.config.enabled_d && self.config.d_min_oi_to_vol24 > 0.0 {
+            for sym in &top_d {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) || syms.contains(sym) { continue; }
+                if self.cooldowns.get(&format!("D:{sym}")).copied().unwrap_or(0) > bar_close_ms { continue; }
+                let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                if let Some((s_bars, ind, idx)) = sliced.get(sym) {
+                    if detect_sleeve_d(sym, cls, s_bars, ind, fev, *idx, &self.config).0.is_some() {
+                        syms.push(sym.clone());
+                    }
+                }
+            }
+        }
+        syms
+    }
+
     /// 供实盘模式在每个整点收盘时评估策略 D 的 EMA 趋势追踪离场与超时平仓。
     /// 返回需要立即市价平仓的 `(symbol, reason)` 列表（如 `("AXSUSDT", "EMA18")` 或 `("AXSUSDT", "TIME")`）。
     pub(super) fn evaluate_live_sleeve_d_exits(
@@ -1566,7 +1693,8 @@ impl LimitOcoState {
                 let size_base = if self.config.compounding { equity } else { self.capital };
                 let risk_usd = size_base
                     * self.config.risk_per_trade_for(&pend.sleeve)
-                    * self.config.risk_scale_for(&pend.sleeve, sl_dist);
+                    * self.config.risk_scale_for(&pend.sleeve, sl_dist)
+                    * pend.effective_risk_mult();
                 let notional = (risk_usd / sl_dist).min(size_base * self.config.max_pos_lev);
                 if gross_notional + notional > equity * self.config.max_total_gross_lev {
                     continue;

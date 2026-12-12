@@ -685,7 +685,7 @@ export function createLimitOcoView() {
 
           <div class="ap-bento-card" style="gap:8px">
             <div class="ap-hero-top">
-              <span class="ap-eyebrow">四策略引擎 V3.1</span>
+              <span class="ap-eyebrow">四策略引擎 V3.2</span>
               <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
                 ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
               </button>
@@ -707,7 +707,7 @@ export function createLimitOcoView() {
                   <span class="pill blue">${slvB.open || 0}/${slvB.max || 2} 仓</span>
                 </div>
                 <div class="ap-sleeve-meta">
-                  <span>4.5ATR/0.4R · 6h守卫${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(0)}% · ${slvB.trades || 0} 笔</span>
+                  <span>4.5ATR/0.4R · 6h守卫${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(0)}%${(cfg.b_oi_surge_chg6_pct ?? 0.01) > 0 ? ` · OI>${((cfg.b_oi_surge_chg6_pct ?? 0.01) * 100).toFixed(1)}%→${Number(cfg.b_oi_surge_risk_mult ?? 0.5).toFixed(1)}x` : ""} · ${slvB.trades || 0} 笔</span>
                   <b class="${signCls(slvB.sum_r)}">${slvB.sum_r >= 0 ? "+" : ""}${fmtNum(slvB.sum_r || 0, 2)}R</b>
                 </div>
               </div>
@@ -727,7 +727,7 @@ export function createLimitOcoView() {
                   <span class="pill purple">${slvD.open || 0}/${slvD.max ?? cfg.sleeve_d_max_pos ?? 2} 仓</span>
                 </div>
                 <div class="ap-sleeve-meta">
-                  <span>≤${Number(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}bp · EMA${cfg.d_ema_exit_period ?? 18} · ${((cfg.d_risk_per_trade ?? 0.005) * 100).toFixed(1)}%R · ${slvD.trades || 0} 笔</span>
+                  <span>≤${Number(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}bp${(cfg.d_min_oi_to_vol24 ?? 0.12) > 0 ? ` · OI/V≥${Number(cfg.d_min_oi_to_vol24 ?? 0.12).toFixed(2)}` : ""} · EMA${cfg.d_ema_exit_period ?? 18} · ${((cfg.d_risk_per_trade ?? 0.005) * 100).toFixed(1)}%R · ${slvD.trades || 0} 笔</span>
                   <b class="${signCls(slvD.sum_r)}">${slvD.sum_r >= 0 ? "+" : ""}${fmtNum(slvD.sum_r || 0, 2)}R</b>
                 </div>
               </div>
@@ -885,7 +885,7 @@ export function createLimitOcoView() {
       <div class="ap-page-head">
         <div>
           <h1 class="ap-page-title">策略与风控设置</h1>
-          <div class="ap-page-sub">Limit-OCO V3.1 · A 7d突破 + B 高胜率急拉空 + C G6恐慌狙击多 + D 负费率轧空多（四策略统一账户）</div>
+          <div class="ap-page-sub">Limit-OCO V3.2 · A 7d突破 + B 高胜率急拉空(6hOI缩仓) + C G6恐慌狙击多 + D 负费率轧空多(OI/Vol过滤)</div>
         </div>
       </div>
 
@@ -945,6 +945,8 @@ export function createLimitOcoView() {
               <div class="field"><label>B 日RSI2下限</label><input id="lo-f-brsi" type="number" step="0.5" min="50" max="99" value="${(cfg.b_rsi2_min ?? 87.5).toFixed(1)}" /></div>
               <div class="field"><label>B 反比仓位基准SL (%)</label><input id="lo-f-binvsl" type="number" step="0.5" min="0" max="30" value="${((cfg.b_inv_sl_ref ?? 0.09) * 100).toFixed(1)}" /></div>
               <div class="field"><label>B BTC6h急拉守卫 (%)</label><input id="lo-f-bsurge" type="number" step="0.5" min="0" max="30" value="${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(1)}" /></div>
+              <div class="field"><label>B 6h-OI 暴增阈值 (%，0=关)</label><input id="lo-f-boichg" type="number" step="0.1" min="0" max="20" value="${((cfg.b_oi_surge_chg6_pct ?? 0.01) * 100).toFixed(1)}" /></div>
+              <div class="field"><label>B OI 暴增缩仓倍数 (x)</label><input id="lo-f-boimult" type="number" step="0.05" min="0.1" max="1" value="${(cfg.b_oi_surge_risk_mult ?? 0.5).toFixed(2)}" /></div>
               <div class="field"><label>B 跑飞撤单 (%)</label><input id="lo-f-brun" type="number" step="5" min="10" max="100" value="${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}" /></div>
               <div class="field"><label>最大并发持仓</label><input id="lo-f-maxpos" type="number" min="1" max="12" value="${cfg.max_total_positions ?? 5}" /></div>
               <div class="field"><label>策略 B 槽位上限</label><input id="lo-f-bmax" type="number" min="1" max="6" value="${cfg.sleeve_b_max_pos ?? 2}" /></div>
@@ -957,6 +959,7 @@ export function createLimitOcoView() {
               <div class="field"><label>D 单笔风险 1R (%)</label><input id="lo-f-drpt" type="number" step="0.1" min="0.2" max="2.5" value="${((cfg.d_risk_per_trade ?? 0.005) * 100).toFixed(2)}" /></div>
               <div class="field"><label>D Top-N 池</label><input id="lo-f-dtopn" type="number" step="10" min="50" max="200" value="${cfg.d_top_n_liquid ?? 150}" /></div>
               <div class="field"><label>D 费率上限 (bp)</label><input id="lo-f-dfund" type="number" step="0.25" min="-20" max="0" value="${(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}" /></div>
+              <div class="field"><label>D 最小 OI/24h成交额比 (0=关)</label><input id="lo-f-doiv" type="number" step="0.01" min="0" max="1" value="${(cfg.d_min_oi_to_vol24 ?? 0.12).toFixed(2)}" /></div>
               <div class="field"><label>D 离场 EMA (h)</label><input id="lo-f-dema" type="number" step="1" min="6" max="48" value="${cfg.d_ema_exit_period ?? 18}" /></div>
               <div class="field"><label>A-C Top-N 流动性池</label><input id="lo-f-topn" type="number" step="5" min="20" max="150" value="${cfg.top_n_liquid ?? 80}" /></div>
               <div class="field" style="grid-column: 1 / -1"><label>行情代理 URL</label><input id="lo-f-proxy" type="text" value="${esc(cfg.proxy_url || "")}" placeholder="直连留空" /></div>
@@ -1107,6 +1110,9 @@ export function createLimitOcoView() {
       document.getElementById("lo-f-brsi").value = "87.5";
       document.getElementById("lo-f-binvsl").value = "9.0";
       document.getElementById("lo-f-bsurge").value = "2.0";
+      document.getElementById("lo-f-boichg").value = "1.0";
+      document.getElementById("lo-f-boimult").value = "0.50";
+      document.getElementById("lo-f-doiv").value = "0.12";
       document.getElementById("lo-f-brun").value = "60";
       document.getElementById("lo-f-maxpos").value = "5";
       document.getElementById("lo-f-bmax").value = "2";
@@ -1138,6 +1144,12 @@ export function createLimitOcoView() {
       const bInvSlRef = Number.isFinite(bInvSlRaw) ? Math.max(0, bInvSlRaw) / 100 : 0.09;
       const bSurgeRaw = Number(document.getElementById("lo-f-bsurge")?.value);
       const bSurgePct = Number.isFinite(bSurgeRaw) ? Math.max(0, bSurgeRaw) / 100 : 0.02;
+      const bOiChgRaw = Number(document.getElementById("lo-f-boichg")?.value);
+      const bOiChgPct = Number.isFinite(bOiChgRaw) ? Math.max(0, bOiChgRaw) / 100 : 0.01;
+      const bOiMultRaw = Number(document.getElementById("lo-f-boimult")?.value);
+      const bOiMult = Number.isFinite(bOiMultRaw) && bOiMultRaw > 0 ? Math.min(1, Math.max(0.1, bOiMultRaw)) : 0.5;
+      const dOivRaw = Number(document.getElementById("lo-f-doiv")?.value);
+      const dMinOiv = Number.isFinite(dOivRaw) ? Math.max(0, dOivRaw) : 0.12;
       const payload = {
         risk_tier: document.getElementById("lo-f-tier")?.value || "1.0x",
         capital: Number(document.getElementById("lo-f-cap")?.value) || 10000,
@@ -1158,6 +1170,8 @@ export function createLimitOcoView() {
         daily_loss_limit_r: Number(document.getElementById("lo-f-brk")?.value) || 6.0,
         b_rsi2_min: bRsiMin,
         b_inv_sl_ref: bInvSlRef,
+        b_oi_surge_chg6_pct: bOiChgPct,
+        b_oi_surge_risk_mult: bOiMult,
         b_btc_surge_guard_pct: bSurgePct,
         b_pend_runaway_frac: (Number(document.getElementById("lo-f-brun")?.value) || 60) / 100,
         max_total_positions: parseInt(document.getElementById("lo-f-maxpos")?.value || "5", 10),
@@ -1172,6 +1186,7 @@ export function createLimitOcoView() {
         d_risk_per_trade: (Number(document.getElementById("lo-f-drpt")?.value) || 0.5) / 100,
         d_top_n_liquid: parseInt(document.getElementById("lo-f-dtopn")?.value || "150", 10),
         d_max_funding_bp: Number(document.getElementById("lo-f-dfund")?.value ?? -0.75),
+        d_min_oi_to_vol24: dMinOiv,
         d_ema_exit_period: parseInt(document.getElementById("lo-f-dema")?.value || "18", 10),
         d_only_8h_funding: !!document.getElementById("lo-f-d8h")?.checked,
         top_n_liquid: parseInt(document.getElementById("lo-f-topn")?.value || "80", 10),

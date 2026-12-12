@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 86_400_000;
 pub const STRATEGY_ID: &str = "binance_limit_oco_ab_v2_ultrawr";
-pub const ENGINE_VERSION: &str = "v3.1-rust-unified-abcd-smooth-alloc";
+pub const ENGINE_VERSION: &str = "v3.2-rust-unified-abcd-oi-alpha";
 pub(crate) const FAPI_BASE_DEFAULT: &str = "https://fapi.binance.com";
 pub(crate) const MAX_BARS_CACHE: usize = 700;
 pub(crate) const COLD_FETCH_LIMIT: usize = 650;
@@ -95,7 +95,7 @@ pub use signals::{classify_binance_contract, compute_indicators};
 use signals::{detect_sleeve_a, detect_sleeve_b, detect_sleeve_c, detect_sleeve_d};
 pub use types::{
     tier_presets, Bar1h, BtcRegime, CandidateRadarRow, ClosedTrade, LimitOcoConfig, LimitOcoState,
-    OpenPosition, PendingOrder, SignalOrder, SleeveStat, UniversePreviewRow,
+    OiMetricsSnapshot, OpenPosition, PendingOrder, SignalOrder, SleeveStat, UniversePreviewRow,
 };
 
 #[cfg(test)]

@@ -98,7 +98,10 @@ pub(super) struct LimitOcoConfigBody {
     a_vol_mult: Option<f64>,
     b_rsi2_min: Option<f64>,
     b_inv_sl_ref: Option<f64>,
+    b_oi_surge_chg6_pct: Option<f64>,
+    b_oi_surge_risk_mult: Option<f64>,
     b_pend_runaway_frac: Option<f64>,
+    d_min_oi_to_vol24: Option<f64>,
     top_n_liquid: Option<usize>,
     min_daily_vol_usd: Option<f64>,
     enabled_a: Option<bool>,
@@ -190,7 +193,10 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.a_vol_mult { cfg.a_vol_mult = v; }
     if let Some(v) = body.b_rsi2_min { cfg.b_rsi2_min = v; }
     if let Some(v) = body.b_inv_sl_ref { cfg.b_inv_sl_ref = v; }
+    if let Some(v) = body.b_oi_surge_chg6_pct { cfg.b_oi_surge_chg6_pct = v; }
+    if let Some(v) = body.b_oi_surge_risk_mult { cfg.b_oi_surge_risk_mult = v; }
     if let Some(v) = body.b_pend_runaway_frac { cfg.b_pend_runaway_frac = v; }
+    if let Some(v) = body.d_min_oi_to_vol24 { cfg.d_min_oi_to_vol24 = v; }
     if let Some(v) = body.top_n_liquid { cfg.top_n_liquid = v; }
     if let Some(v) = body.min_daily_vol_usd { cfg.min_daily_vol_usd = v; }
     if let Some(v) = body.enabled_a { cfg.enabled_a = v; }
@@ -235,7 +241,7 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 6hOI>{:.1}%→{:.2}x · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade_for("A") * 100.0,
                 cfg.risk_per_trade_for("B") * 100.0,
@@ -249,6 +255,8 @@ pub(super) async fn limitoco_config_save(
                 cfg.b_rsi2_min,
                 cfg.b_inv_sl_ref * 100.0,
                 cfg.b_btc_surge_guard_pct * 100.0,
+                cfg.b_oi_surge_chg6_pct * 100.0,
+                cfg.b_oi_surge_risk_mult,
                 if cfg.enabled_c { "开" } else { "关" },
                 cfg.c_coin_drop24_pct * 100.0,
                 cfg.c_rsi2_max,
@@ -259,6 +267,7 @@ pub(super) async fn limitoco_config_save(
                 cfg.sleeve_d_max_pos,
                 cfg.d_top_n_liquid,
                 cfg.d_max_funding_bp,
+                cfg.d_min_oi_to_vol24,
                 cfg.d_ema_exit_period,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,

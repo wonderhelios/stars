@@ -3,9 +3,9 @@
 use super::{
     binance::{parse_symbol_filter, SymbolFilter},
     classify_binance_contract, compute_indicators, live_exec, now_ms,
-    signals::build_btc_regime,
-    Bar1h, LimitOcoState, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS, FAPI_BASE_DEFAULT, HOUR_MS,
-    MAX_BARS_CACHE,
+    signals::{build_btc_regime, closed_qv24_usd, parse_oi_hist_snapshot},
+    Bar1h, LimitOcoState, OiMetricsSnapshot, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS,
+    FAPI_BASE_DEFAULT, HOUR_MS, MAX_BARS_CACHE,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -325,6 +325,37 @@ pub(crate) async fn fetch_funding_history(
     Ok(out)
 }
 
+/// Query `/futures/data/openInterestHist?period=5m&limit=84` once for a candidate symbol
+/// and build a strictly causal `OiMetricsSnapshot` (`<= bar_close_ms`).
+/// Returns `None` cleanly on network/parsing errors so callers can fail open safely.
+pub(crate) async fn fetch_symbol_oi_snapshot(
+    client: &reqwest::Client,
+    base: &str,
+    sym: &str,
+    bar_close_ms: i64,
+    qv24_usd: f64,
+) -> Option<OiMetricsSnapshot> {
+    let url = format!("{base}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=84");
+    let v = get_json_retry(client, &url).await.ok()?;
+    let arr = v.as_array()?;
+    let mut rows = Vec::with_capacity(arr.len());
+    for item in arr {
+        let ts = item.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0);
+        let oi_coin = item
+            .get("sumOpenInterest")
+            .and_then(|x| x.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| x.as_f64()))
+            .unwrap_or(0.0);
+        let oi_usd = item
+            .get("sumOpenInterestValue")
+            .and_then(|x| x.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| x.as_f64()))
+            .unwrap_or(0.0);
+        if ts > 0 && oi_coin > 0.0 {
+            rows.push((ts, oi_coin, oi_usd));
+        }
+    }
+    parse_oi_hist_snapshot(&rows, bar_close_ms, qv24_usd)
+}
+
 #[allow(dead_code)]
 pub async fn step_once(
     state: &mut LimitOcoState,
@@ -504,13 +535,44 @@ pub async fn step_once_with_peer_lock(
                     let age_since_close = now - (bts + HOUR_MS);
                     let is_latest = bts == latest_closed_bar_ts;
                     let allow_new = is_latest && age_since_close <= LIVE_SIGNAL_WINDOW_MS;
-                    state.process_closed_bar_with_opts(
+                    let oi_by_sym = if allow_new
+                        && (state.config.b_oi_surge_chg6_pct > 0.0 || state.config.d_min_oi_to_vol24 > 0.0)
+                    {
+                        let bd_syms = state.preview_bd_oi_symbols(
+                            bts,
+                            &bars_by_sym,
+                            &funding_by_sym,
+                            &cache.eligible,
+                        );
+                        if bd_syms.is_empty() {
+                            None
+                        } else {
+                            let mut mp = HashMap::new();
+                            for sym in bd_syms {
+                                let qv24 = bars_by_sym
+                                    .get(&sym)
+                                    .map(|b| closed_qv24_usd(b, bts))
+                                    .unwrap_or(0.0);
+                                if let Some(snap) =
+                                    fetch_symbol_oi_snapshot(&client, &base, &sym, bts + HOUR_MS, qv24)
+                                        .await
+                                {
+                                    mp.insert(sym, snap);
+                                }
+                            }
+                            Some(mp)
+                        }
+                    } else {
+                        None
+                    };
+                    state.process_closed_bar_with_oi(
                         bts,
                         &bars_by_sym,
                         &funding_by_sym,
                         &cache.eligible,
                         Some(&mark_prices),
                         allow_new,
+                        oi_by_sym.as_ref(),
                     );
                     if was_cold && is_latest && !allow_new {
                         let mins = (age_since_close / 60_000).max(1);
