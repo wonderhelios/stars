@@ -7,6 +7,34 @@ use crate::limitoco::binance::{
 use crate::limitoco::{LimitOcoState, OpenPosition, HOUR_MS};
 use std::collections::{HashMap, HashSet};
 
+/// Pure Binance USD-M Futures VIP0 Taker fee rate (5bp) used for live-mode fee estimation /
+/// fallback. Live execution prices already embed real slippage, so live accounting must NOT
+/// reuse backtest `sl_cost` (10bp) or `time_exit_cost` (8bp) which bake in synthetic slippage.
+pub(in crate::limitoco) const LIVE_TAKER_FEE: f64 = 0.0005;
+
+/// Convert a single Binance `userTrades` fill's commission into USDT.
+/// - `"USDT"` commissions are used verbatim.
+/// - `"BNB"` commissions (when BNB fee discount is enabled) are converted via live `BNBUSDT` mark price.
+/// - Any other asset (or missing BNB price) falls back to `notional * fallback_fee_rate`.
+pub(in crate::limitoco) fn fill_commission_usd(
+    f: &BinanceTradeFill,
+    fallback_fee_rate: f64,
+    bnb_mark_px: Option<f64>,
+) -> f64 {
+    if f.commission_asset.eq_ignore_ascii_case("USDT") {
+        f.commission
+    } else if f.commission_asset.eq_ignore_ascii_case("BNB") {
+        if let Some(bnb_px) = bnb_mark_px.filter(|&p| p > 0.0) {
+            if f.commission > 0.0 {
+                return f.commission * bnb_px;
+            }
+        }
+        f.price * f.qty * fallback_fee_rate
+    } else {
+        f.price * f.qty * fallback_fee_rate
+    }
+}
+
 /// Returns `true` when a tracked position was just promoted from a pending order during Step 1
 /// of the current reconciliation tick, so Step 2 must NOT compare it against the pre-Step-1
 /// account snapshot (which can still report `positionAmt == 0` and falsely trigger `MANUAL` close
@@ -62,7 +90,6 @@ pub(in crate::limitoco) fn apply_repaired_manual_trade(
     if closing.is_empty() || idx >= state.trades.len() {
         return None;
     }
-    let sl_cost = state.config.sl_cost;
     let maker_fee = state.config.maker_fee;
 
     let tr = state.trades.get_mut(idx)?;
@@ -77,13 +104,7 @@ pub(in crate::limitoco) fn apply_repaired_manual_trade(
     let pnl_gross: f64 = closing.iter().map(|f| f.realized_pnl).sum();
     let exit_fee: f64 = closing
         .iter()
-        .map(|f| {
-            if f.commission_asset.eq_ignore_ascii_case("USDT") {
-                f.commission
-            } else {
-                f.price * f.qty * sl_cost
-            }
-        })
+        .map(|f| fill_commission_usd(f, LIVE_TAKER_FEE, None))
         .sum();
     let entry_fee = tr.notional * maker_fee;
     let total_fee = entry_fee + exit_fee;
@@ -366,6 +387,7 @@ pub(in crate::limitoco) fn aggregate_closing_fills(
     closing: &[BinanceTradeFill],
     expected_orig_qty: f64,
     fallback_fee_rate: f64,
+    bnb_mark_px: Option<f64>,
 ) -> Option<ClosingFillsSummary> {
     if closing.is_empty() {
         return None;
@@ -377,13 +399,7 @@ pub(in crate::limitoco) fn aggregate_closing_fills(
     let pnl_gross = closing.iter().map(|f| f.realized_pnl).sum();
     let exit_fee = closing
         .iter()
-        .map(|f| {
-            if f.commission_asset.eq_ignore_ascii_case("USDT") {
-                f.commission
-            } else {
-                f.price * f.qty * fallback_fee_rate
-            }
-        })
+        .map(|f| fill_commission_usd(f, fallback_fee_rate, bnb_mark_px))
         .sum();
     Some(ClosingFillsSummary {
         pnl_gross,

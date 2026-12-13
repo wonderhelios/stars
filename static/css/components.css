@@ -219,8 +219,15 @@
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
+}
+.ap-bento-card .ap-action-row {
+  margin-top: auto;
+}
+.ap-bento-card > .ap-kv-rows {
+  flex: 1;
+  justify-content: space-between;
 }
 
 .ap-tier-pills {
@@ -271,18 +278,30 @@
   gap: 8px;
   font-size: 13px;
 }
-.ap-kv .k { color: var(--ink-2); }
+.ap-kv .k { color: var(--ink-2); white-space: nowrap; flex-shrink: 0; }
 .ap-kv .v {
   font-family: var(--font-mono);
   font-weight: 600;
   color: var(--ink);
+  text-align: right;
+  white-space: nowrap;
 }
 
+.ap-sleeve-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ap-sleeve-list > .ap-sleeve-row {
+  flex: 1;
+  justify-content: center;
+}
 .ap-sleeve-row {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 6px 11px;
+  padding: 7px 11px;
   border-radius: 10px;
   background: var(--surface-2);
 }

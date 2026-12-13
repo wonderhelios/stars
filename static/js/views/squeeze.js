@@ -511,24 +511,26 @@ export function createSqueezeView() {
               <span class="ap-eyebrow">策略 C · 负费率轧空规则</span>
               <span class="pill ${cfg.only_8h_funding !== false ? "pos" : "warn"}">${cfg.only_8h_funding !== false ? "仅 8h 结算" : "全结算周期"}</span>
             </div>
-            <div class="ap-sleeve-row">
-              <div class="ap-sleeve-top">
-                <span class="ap-sleeve-name">入场 · 7d 突破做多</span>
-                <span class="pill blue">费率 ≤ ${fmtNum(cfg.max_funding_bp ?? -0.75, 2)}bp</span>
+            <div class="ap-sleeve-list">
+              <div class="ap-sleeve-row">
+                <div class="ap-sleeve-top">
+                  <span class="ap-sleeve-name">入场 · 7d 突破做多</span>
+                  <span class="pill blue">费率 ≤ ${fmtNum(cfg.max_funding_bp ?? -0.75, 2)}bp</span>
+                </div>
+                <div class="ap-sleeve-meta">
+                  <span>放量 ≥ ${fmtNum(cfg.vol_mult ?? 2.0, 1)}x · &gt;EMA168 · 仅加密</span>
+                  <b>开仓 ${fn.entered || 0} 笔</b>
+                </div>
               </div>
-              <div class="ap-sleeve-meta">
-                <span>放量 ≥ ${fmtNum(cfg.vol_mult ?? 2.0, 1)}x · &gt;EMA168 · 仅加密</span>
-                <b>开仓 ${fn.entered || 0} 笔</b>
-              </div>
-            </div>
-            <div class="ap-sleeve-row">
-              <div class="ap-sleeve-top">
-                <span class="ap-sleeve-name">出场 · 硬止损 + 均线追踪</span>
-                <span class="pill warn">${fmtNum(cfg.sl_atr ?? 3.0, 1)}ATR / EMA${cfg.ema_exit_period || 24}</span>
-              </div>
-              <div class="ap-sleeve-meta">
-                <span>持满 ${cfg.ema_min_hold || 6}h 启用 EMA · 最长 ${cfg.max_hold_hours || 168}h</span>
-                <b>非8h拦 ${fn.interval_blocked || 0}</b>
+              <div class="ap-sleeve-row">
+                <div class="ap-sleeve-top">
+                  <span class="ap-sleeve-name">出场 · 硬止损 + 均线追踪</span>
+                  <span class="pill warn">${fmtNum(cfg.sl_atr ?? 3.0, 1)}ATR / EMA${cfg.ema_exit_period || 24}</span>
+                </div>
+                <div class="ap-sleeve-meta">
+                  <span>持满 ${cfg.ema_min_hold || 6}h 启用 EMA · 最长 ${cfg.max_hold_hours || 168}h</span>
+                  <b>非8h拦 ${fn.interval_blocked || 0}</b>
+                </div>
               </div>
             </div>
           </div>

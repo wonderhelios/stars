@@ -2687,7 +2687,7 @@ mod tests {
             commission: 0.068,
             commission_asset: "USDT".into(),
         }];
-        assert!(super::live_exec::aggregate_closing_fills(&partial_fills, 10.0, 0.0008).is_none());
+        assert!(super::live_exec::aggregate_closing_fills(&partial_fills, 10.0, super::live_exec::LIVE_TAKER_FEE, None).is_none());
         let full_fills = vec![
             partial_fills[0].clone(),
             super::binance::BinanceTradeFill {
@@ -2701,9 +2701,25 @@ mod tests {
                 commission_asset: "USDT".into(),
             },
         ];
-        let agg = super::live_exec::aggregate_closing_fills(&full_fills, 10.0, 0.0008).unwrap();
+        let agg = super::live_exec::aggregate_closing_fills(&full_fills, 10.0, super::live_exec::LIVE_TAKER_FEE, None).unwrap();
         assert!((agg.pnl_gross - 28.0).abs() < 1e-9);
         assert!((agg.vwap_px.unwrap() - 102.8).abs() < 1e-9);
+
+        // BNB commission converts via BNBUSDT mark price when available, and falls back to pure 5bp LIVE_TAKER_FEE otherwise
+        let bnb_fill = super::binance::BinanceTradeFill {
+            symbol: "FFUSDT".into(),
+            order_id: 12,
+            time: 1_750_000_002_000,
+            price: 0.047,
+            qty: 50_000.0,
+            realized_pnl: -200.0,
+            commission: 0.0017625, // ~4.5bp on $2350 at BNB=$600 -> $1.0575
+            commission_asset: "BNB".into(),
+        };
+        let fee_bnb = super::live_exec::fill_commission_usd(&bnb_fill, super::live_exec::LIVE_TAKER_FEE, Some(600.0));
+        assert!((fee_bnb - 1.0575).abs() < 1e-6);
+        let fee_fallback = super::live_exec::fill_commission_usd(&bnb_fill, super::live_exec::LIVE_TAKER_FEE, None);
+        assert!((fee_fallback - (0.047 * 50_000.0 * 0.0005)).abs() < 1e-6);
     }
 
     #[test]

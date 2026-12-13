@@ -15,7 +15,8 @@ pub(crate) use fills::{
 #[cfg(test)]
 pub(in crate::limitoco) use fills::{
     aggregate_closing_fills, apply_repaired_manual_trade, classify_live_exit_reason,
-    mark_live_tp1_filled, should_skip_stale_position_reconcile, split_ladder_qtys,
+    fill_commission_usd, mark_live_tp1_filled, should_skip_stale_position_reconcile,
+    split_ladder_qtys, LIVE_TAKER_FEE,
 };
 #[cfg(test)]
 pub(in crate::limitoco) use reconcile::{excess_live_pending_to_cancel, plan_live_pending_slot};
@@ -313,7 +314,7 @@ pub async fn flatten_all(state: &mut LimitOcoState, state_path: &std::path::Path
                 Ok(o) => {
                     let ex_px = if o.avg_price > 0.0 { o.avg_price } else { pos.mark_px };
                     let rem_pnl = live_amt.abs() * if side == 1 { ex_px - pos.entry_px } else { pos.entry_px - ex_px };
-                    let rem_fee = live_amt.abs() * ex_px * state.config.time_exit_cost;
+                    let rem_fee = live_amt.abs() * ex_px * fills::LIVE_TAKER_FEE;
                     pos.qty = live_amt.abs();
                     let (c_px, c_fee, c_pnl) = LimitOcoState::combine_exit_with_partial(&pos, ex_px, rem_fee, rem_pnl);
                     state.record_closed_trade(now, &pos, c_px, c_fee, c_pnl, "FLATTEN");

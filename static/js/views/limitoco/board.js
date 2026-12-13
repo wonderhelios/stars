@@ -126,8 +126,12 @@ export function renderBoardView(ctx) {
           </div>
           <div class="ap-kv-rows">
             <div class="ap-kv">
-              <span class="k">A/B/C 风险 / 单笔 1R</span>
-              <span class="v">${abcPct} · ${abcUsd}</span>
+              <span class="k">A/B/C 风险档位</span>
+              <span class="v">${abcPct}</span>
+            </div>
+            <div class="ap-kv">
+              <span class="k">A/B/C 单笔 1R</span>
+              <span class="v">${abcUsd}</span>
             </div>
             <div class="ap-kv">
               <span class="k">D 轧空独立 1R</span>
@@ -187,14 +191,14 @@ export function renderBoardView(ctx) {
           </div>
         </div>
 
-        <div class="ap-bento-card" style="gap:8px">
+        <div class="ap-bento-card" style="gap:10px">
           <div class="ap-hero-top">
             <span class="ap-eyebrow">四策略引擎 V3.3</span>
             <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
               ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
             </button>
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px">
+          <div class="ap-sleeve-list">
             <div class="ap-sleeve-row">
               <div class="ap-sleeve-top">
                 <span class="ap-sleeve-name">策略 A · 7d 突破</span>

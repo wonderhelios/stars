@@ -1,6 +1,6 @@
 //! Live order submission for Sleeve D (market + Algo SL + pure partial TP1) and Sleeves A/B/C (passive GTX).
 
-use super::fills::live_target_leverage;
+use super::fills::{live_target_leverage, LIVE_TAKER_FEE};
 use super::reconcile::plan_live_pending_slot;
 use crate::limitoco::binance::{
     make_client_oid, round_price, round_qty_floor, BinanceAccountSummary, BinanceClient, RoundMode,
@@ -183,7 +183,7 @@ async fn submit_live_sleeve_d_entry(
                     let (sl_px, sl_str) = round_price(sl_px_raw, flt, RoundMode::Nearest);
                     let act_sl_dist = ((fill_px - sl_px) / fill_px.max(1e-12)).max(1e-6);
                     let act_risk_usd = fill_notional * act_sl_dist;
-                    let efee = fill_notional * state.config.time_exit_cost;
+                    let efee = fill_notional * LIVE_TAKER_FEE;
                     state.total_fees += efee;
 
                     let sl_oid = make_client_oid("sl", &sig.sleeve, &sym, ts_ms + 1);
@@ -248,7 +248,7 @@ async fn submit_live_sleeve_d_entry(
                                 Ok(em_ord) => {
                                     let em_px = if em_ord.avg_price > 0.0 { em_ord.avg_price } else { mark_px };
                                     let em_pnl = fill_qty * (em_px - fill_px);
-                                    let em_fee = fill_qty * em_px * state.config.sl_cost;
+                                    let em_fee = fill_qty * em_px * LIVE_TAKER_FEE;
                                     state.record_closed_trade(ts_ms, &em_pos, em_px, em_fee, em_pnl, "EMERG");
                                 }
                                 Err(e2) => {

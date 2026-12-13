@@ -4,6 +4,7 @@ use super::fills::{
     aggregate_closing_fills, classify_live_exit_reason, is_algo_sl_triggered,
     mark_live_tp1_filled, repair_zero_duration_manual_trades, select_closing_fills_for_qty,
     should_skip_stale_position_reconcile, split_ladder_qtys, sync_position_funding,
+    LIVE_TAKER_FEE,
 };
 use crate::limitoco::binance::{
     make_client_oid, round_price, round_qty_floor, BinanceAccountSummary, BinanceClient,
@@ -238,7 +239,7 @@ pub(super) async fn reconcile_live(
                         Ok(em_ord) => {
                             let em_px = if em_ord.avg_price > 0.0 { em_ord.avg_price } else { mark_px };
                             let em_pnl = qty * if pend.side == 1 { em_px - fill_px } else { fill_px - em_px };
-                            let em_fee = qty * em_px * state.config.sl_cost;
+                            let em_fee = qty * em_px * LIVE_TAKER_FEE;
                             state.record_closed_trade(ts_ms, &em_pos, em_px, em_fee, em_pnl, "EMERG");
                         }
                         Err(e2) => {
@@ -584,19 +585,20 @@ pub(super) async fn reconcile_live(
 
             // Fallback combined PnL/fee/VWAP (used if userTrades request fails)
             let rem_pnl = pos.qty * if pos.side == 1 { exit_px - pos.entry_px } else { pos.entry_px - exit_px };
-            let rem_fee = pos.qty * exit_px * if exit_reason == "TP" { state.config.maker_fee } else { state.config.sl_cost };
+            let rem_fee = pos.qty * exit_px * if exit_reason == "TP" { state.config.maker_fee } else { LIVE_TAKER_FEE };
             let (mut exit_px, mut exit_fee, mut pnl_gross) =
                 LimitOcoState::combine_exit_with_partial(&pos, exit_px, rem_fee, rem_pnl);
 
             // Pull actual combined realized PnL, VWAP exit price & exit fee across ALL tranches from Binance userTrades
+            let bnb_mark_px = mark_prices.get("BNBUSDT").copied();
             if let Ok(fills) = binance.fetch_recent_trades(&sym, pos.entry_ts.saturating_sub(60_000)).await {
                 let closing = select_closing_fills_for_qty(
                     &fills,
                     pos.entry_ts.saturating_sub(15_000),
                     pos.effective_orig_qty(),
                 );
-                let fallback_rate = if exit_reason == "TP" { state.config.maker_fee } else { state.config.sl_cost };
-                if let Some(summary) = aggregate_closing_fills(&closing, pos.effective_orig_qty(), fallback_rate) {
+                let fallback_rate = if exit_reason == "TP" { state.config.maker_fee } else { LIVE_TAKER_FEE };
+                if let Some(summary) = aggregate_closing_fills(&closing, pos.effective_orig_qty(), fallback_rate, bnb_mark_px) {
                     pnl_gross = summary.pnl_gross;
                     exit_fee = summary.exit_fee;
                     if let Some(vwap) = summary.vwap_px {
@@ -648,15 +650,16 @@ pub(super) async fn reconcile_live(
                     sync_position_funding(binance, state, &mut pos, &sym, ts_ms).await;
                     let rem_px = if o.avg_price > 0.0 { o.avg_price } else { mark_prices.get(&sym).copied().unwrap_or(pos.mark_px) };
                     let rem_pnl = pos.qty * if pos.side == 1 { rem_px - pos.entry_px } else { pos.entry_px - rem_px };
-                    let rem_fee = pos.qty * rem_px * state.config.time_exit_cost;
+                    let rem_fee = pos.qty * rem_px * LIVE_TAKER_FEE;
                     let (mut c_px, mut c_fee, mut c_pnl) = LimitOcoState::combine_exit_with_partial(&pos, rem_px, rem_fee, rem_pnl);
+                    let bnb_mark_px = mark_prices.get("BNBUSDT").copied();
                     if let Ok(fills) = binance.fetch_recent_trades(&sym, pos.entry_ts.saturating_sub(60_000)).await {
                         let closing = select_closing_fills_for_qty(
                             &fills,
                             pos.entry_ts.saturating_sub(15_000),
                             pos.effective_orig_qty(),
                         );
-                        if let Some(summary) = aggregate_closing_fills(&closing, pos.effective_orig_qty(), state.config.time_exit_cost) {
+                        if let Some(summary) = aggregate_closing_fills(&closing, pos.effective_orig_qty(), LIVE_TAKER_FEE, bnb_mark_px) {
                             c_pnl = summary.pnl_gross;
                             c_fee = summary.exit_fee;
                             if let Some(vwap) = summary.vwap_px {

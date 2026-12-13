@@ -1,6 +1,6 @@
 //! Live Sleeve D closed-bar EMA trend-trailing and TIME-stop exits.
 
-use super::fills::{aggregate_closing_fills, select_closing_fills_for_qty, sync_position_funding};
+use super::fills::{aggregate_closing_fills, select_closing_fills_for_qty, sync_position_funding, LIVE_TAKER_FEE};
 use crate::limitoco::binance::{make_client_oid, round_price, round_qty_floor, BinanceClient, RoundMode, SymbolFilter};
 use crate::limitoco::LimitOcoState;
 use std::collections::HashMap;
@@ -37,16 +37,17 @@ pub(super) async fn execute_live_sleeve_d_exits(
                     mark_prices.get(&sym).copied().unwrap_or(pos.mark_px)
                 };
                 let rem_pnl = pos.qty * (rem_px - pos.entry_px);
-                let rem_fee = pos.qty * rem_px * state.config.time_exit_cost;
+                let rem_fee = pos.qty * rem_px * LIVE_TAKER_FEE;
                 let (mut exit_px, mut exit_fee, mut pnl_gross) =
                     LimitOcoState::combine_exit_with_partial(&pos, rem_px, rem_fee, rem_pnl);
+                let bnb_mark_px = mark_prices.get("BNBUSDT").copied();
                 if let Ok(fills) = binance.fetch_recent_trades(&sym, pos.entry_ts.saturating_sub(60_000)).await {
                     let closing = select_closing_fills_for_qty(
                         &fills,
                         pos.entry_ts.saturating_sub(15_000),
                         pos.effective_orig_qty(),
                     );
-                    if let Some(summary) = aggregate_closing_fills(&closing, pos.effective_orig_qty(), state.config.time_exit_cost) {
+                    if let Some(summary) = aggregate_closing_fills(&closing, pos.effective_orig_qty(), LIVE_TAKER_FEE, bnb_mark_px) {
                         pnl_gross = summary.pnl_gross;
                         exit_fee = summary.exit_fee;
                         if let Some(vwap) = summary.vwap_px {
