@@ -61,6 +61,10 @@ mod web_tests {
             "/js/core/chart.js",
             "/js/core/pager.js",
             "/js/views/limitoco.js",
+            "/js/views/limitoco/display.js",
+            "/js/views/limitoco/panels.js",
+            "/js/views/limitoco/board.js",
+            "/js/views/limitoco/settings.js",
             "/js/views/squeeze.js",
             "/api/health",
         ] {
@@ -70,6 +74,14 @@ mod web_tests {
                 .await
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK, "asset {asset} failed");
+            if asset.ends_with(".js") {
+                let ct = res
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                assert!(ct.contains("text/javascript"), "asset {asset} bad content-type: {ct}");
+            }
         }
 
         // Protected API rejects missing token
@@ -138,6 +150,10 @@ mod web_tests {
                             "b_oi_surge_chg6_pct": 0.012,
                             "b_oi_surge_risk_mult": 0.45,
                             "d_min_oi_to_vol24": 0.13,
+                            "a_sniper_enabled": true,
+                            "a_sniper_shadow_only": true,
+                            "d_tp1_rr": 1.4,
+                            "d_tp1_frac": 0.30,
                             "d_top_n_liquid": 150,
                             "d_max_funding_bp": -0.75,
                             "d_ema_exit_period": 18,
@@ -175,6 +191,10 @@ mod web_tests {
         assert_eq!(sv["config"]["b_oi_surge_chg6_pct"], 0.012);
         assert_eq!(sv["config"]["b_oi_surge_risk_mult"], 0.45);
         assert_eq!(sv["config"]["d_min_oi_to_vol24"], 0.13);
+        assert_eq!(sv["config"]["a_sniper_enabled"], true);
+        assert_eq!(sv["config"]["a_sniper_shadow_only"], true);
+        assert_eq!(sv["config"]["d_tp1_rr"], 1.4);
+        assert_eq!(sv["config"]["d_tp1_frac"], 0.3);
         assert!(sv["config"]["a_risk_per_trade"].is_null());
         assert_eq!(sv["config"]["d_top_n_liquid"], 150);
         assert_eq!(sv["config"]["d_max_funding_bp"], -0.75);

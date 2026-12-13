@@ -72,6 +72,24 @@ impl AppState {
         }
         g.positions.keys().cloned().collect()
     }
+
+    /// Return 5-second cached Binance mark prices (refreshing via fast public endpoint when stale).
+    pub(super) async fn cached_live_marks(&self, proxy_url: &str) -> Option<(i64, HashMap<String, f64>)> {
+        let now = crate::limitoco::now_ms();
+        {
+            let g = self.live_marks.lock().await;
+            if now - g.0 < 5_000 && !g.1.is_empty() {
+                return Some((g.0, g.1.clone()));
+            }
+        }
+        let fresh = crate::limitoco::fetch_live_marks_fast(proxy_url).await.ok()?;
+        if fresh.is_empty() {
+            return None;
+        }
+        let mut g = self.live_marks.lock().await;
+        *g = (now, fresh.clone());
+        Some((now, fresh))
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -86,6 +104,10 @@ pub fn router(state: AppState) -> Router {
         .route("/js/core/chart.js", get(assets::js_core_chart))
         .route("/js/core/pager.js", get(assets::js_core_pager))
         .route("/js/views/limitoco.js", get(assets::js_view_limitoco))
+        .route("/js/views/limitoco/display.js", get(assets::js_view_limitoco_display))
+        .route("/js/views/limitoco/panels.js", get(assets::js_view_limitoco_panels))
+        .route("/js/views/limitoco/board.js", get(assets::js_view_limitoco_board))
+        .route("/js/views/limitoco/settings.js", get(assets::js_view_limitoco_settings))
         .route("/js/views/squeeze.js", get(assets::js_view_squeeze))
         .route("/api/health", get(health))
         .route("/api/limitoco", get(limitoco::limitoco_status))

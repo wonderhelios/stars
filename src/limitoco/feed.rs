@@ -3,9 +3,9 @@
 use super::{
     binance::{parse_symbol_filter, SymbolFilter},
     classify_binance_contract, compute_indicators, live_exec, now_ms,
-    signals::{build_btc_regime, closed_qv24_usd, parse_oi_hist_snapshot},
-    Bar1h, LimitOcoState, OiMetricsSnapshot, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS, DAY_MS,
-    FAPI_BASE_DEFAULT, HOUR_MS, MAX_BARS_CACHE,
+    signals::{build_btc_regime, closed_qv24_usd, parse_oi_hist_snapshot, parse_taker_ls_snapshot},
+    Bar1h, LimitOcoState, OiMetricsSnapshot, TakerLsSnapshot, COLD_FETCH_LIMIT, COMMODITY_SYMBOLS,
+    DAY_MS, FAPI_BASE_DEFAULT, HOUR_MS, MAX_BARS_CACHE,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,24 @@ async fn get_json_retry(client: &reqwest::Client, url: &str) -> Result<Value> {
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("请求失败: {url}")))
 }
 
+fn parse_premium_marks(v: &Value) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    if let Some(arr) = v.as_array() {
+        for item in arr {
+            let sym = item.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_uppercase();
+            let mp = item
+                .get("markPrice")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if !sym.is_empty() && mp > 0.0 {
+                out.insert(sym, mp);
+            }
+        }
+    }
+    out
+}
+
 pub async fn fetch_live_marks_fast(proxy_url: &str) -> Result<HashMap<String, f64>> {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
@@ -167,40 +185,12 @@ pub async fn fetch_live_marks_fast(proxy_url: &str) -> Result<HashMap<String, f6
         anyhow::bail!("HTTP {}", resp.status());
     }
     let v: Value = resp.json().await?;
-    let mut out = HashMap::new();
-    if let Some(arr) = v.as_array() {
-        for item in arr {
-            let sym = item.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_uppercase();
-            let mp = item
-                .get("markPrice")
-                .and_then(|x| x.as_str())
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            if !sym.is_empty() && mp > 0.0 {
-                out.insert(sym, mp);
-            }
-        }
-    }
-    Ok(out)
+    Ok(parse_premium_marks(&v))
 }
 
 pub(crate) async fn fetch_premium_marks(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
     let v = get_json_retry(client, &format!("{base}/fapi/v1/premiumIndex")).await?;
-    let mut out = HashMap::new();
-    if let Some(arr) = v.as_array() {
-        for item in arr {
-            let sym = item.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_uppercase();
-            let mp = item
-                .get("markPrice")
-                .and_then(|x| x.as_str())
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            if !sym.is_empty() && mp > 0.0 {
-                out.insert(sym, mp);
-            }
-        }
-    }
-    Ok(out)
+    Ok(parse_premium_marks(&v))
 }
 
 pub(crate) async fn fetch_exchange_universe(
@@ -326,7 +316,7 @@ pub(crate) async fn fetch_funding_history(
 }
 
 /// Query `/futures/data/openInterestHist?period=5m&limit=84` once for a candidate symbol
-/// and build a strictly causal `OiMetricsSnapshot` (`<= bar_close_ms`).
+/// and build a strictly causal `OiMetricsSnapshot` (`<= bar_close_ms - 5m`, matching backtest `t + 55min`).
 /// Returns `None` cleanly on network/parsing errors so callers can fail open safely.
 pub(crate) async fn fetch_symbol_oi_snapshot(
     client: &reqwest::Client,
@@ -354,6 +344,39 @@ pub(crate) async fn fetch_symbol_oi_snapshot(
         }
     }
     parse_oi_hist_snapshot(&rows, bar_close_ms, qv24_usd)
+}
+
+/// Query `/futures/data/takerlongshortRatio?period=5m&limit=12` once for a Sleeve A Short candidate
+/// and build a strictly causal `TakerLsSnapshot` (`<= bar_close_ms - 5m`).
+/// Returns `(snapshot, elapsed_ms)` cleanly so callers can log latency and fail open safely.
+pub(crate) async fn fetch_symbol_taker_ls_snapshot(
+    client: &reqwest::Client,
+    base: &str,
+    sym: &str,
+    bar_close_ms: i64,
+) -> (Option<TakerLsSnapshot>, u64) {
+    let started = Instant::now();
+    let url = format!("{base}/futures/data/takerlongshortRatio?symbol={sym}&period=5m&limit=12");
+    let v = match get_json_retry(client, &url).await {
+        Ok(val) => val,
+        Err(_) => return (None, started.elapsed().as_millis() as u64),
+    };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let Some(arr) = v.as_array() else {
+        return (None, elapsed_ms);
+    };
+    let mut rows = Vec::with_capacity(arr.len());
+    for item in arr {
+        let ts = item.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0);
+        let ratio = item
+            .get("buySellRatio")
+            .and_then(|x| x.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| x.as_f64()))
+            .unwrap_or(0.0);
+        if ts > 0 && ratio.is_finite() && ratio > 0.0 {
+            rows.push((ts, ratio));
+        }
+    }
+    (parse_taker_ls_snapshot(&rows, bar_close_ms, elapsed_ms), elapsed_ms)
 }
 
 #[allow(dead_code)]
@@ -467,20 +490,25 @@ pub async fn step_once_with_peer_lock(
                 join_set.spawn(async move {
                     let _permit = permit_sem.acquire_owned().await.ok()?;
                     let nb = fetch_closed_1h_bars(&c, &b_url, &sym, cur_hour_open, k_lim).await.ok()?;
-                    let nf = fetch_funding_history(&c, &b_url, &sym, f_start, cur_hour_open + 5_000, f_lim)
-                        .await
-                        .unwrap_or_default();
+                    let (nf, fund_ok) = match fetch_funding_history(&c, &b_url, &sym, f_start, cur_hour_open + 5_000, f_lim).await {
+                        Ok(v) => (v, true),
+                        Err(_) => (Vec::new(), false),
+                    };
                     if k_lim > 24 {
                         tokio::time::sleep(Duration::from_millis(60)).await;
                     }
-                    Some((sym, nb, nf))
+                    Some((sym, nb, nf, fund_ok))
                 });
             }
 
             let mut bars_by_sym: HashMap<String, Vec<Bar1h>> = HashMap::new();
             let mut funding_by_sym: HashMap<String, Vec<(i64, f64)>> = HashMap::new();
+            let mut fund_err_syms: Vec<String> = Vec::new();
             while let Some(res) = join_set.join_next().await {
-                if let Ok(Some((sym, nb, nf))) = res {
+                if let Ok(Some((sym, nb, nf, fund_ok))) = res {
+                    if !fund_ok {
+                        fund_err_syms.push(sym.clone());
+                    }
                     let mb = cache.merge_bars(&sym, nb);
                     let mf = cache.merge_funding(&sym, nf);
                     if !mb.is_empty() {
@@ -488,6 +516,22 @@ pub async fn step_once_with_peer_lock(
                         funding_by_sym.insert(sym, mf);
                     }
                 }
+            }
+            if !fund_err_syms.is_empty() {
+                fund_err_syms.sort();
+                let preview: Vec<String> = fund_err_syms.iter().take(6).cloned().collect();
+                state.log_event(
+                    now,
+                    "WARN",
+                    "",
+                    "",
+                    format!(
+                        "本小时 {} 个标的资金费率拉取失败，已自动回退本地缓存 ({}{})",
+                        fund_err_syms.len(),
+                        preview.join(","),
+                        if fund_err_syms.len() > 6 { "…" } else { "" }
+                    ),
+                );
             }
             cache.save(&cache_path);
 
@@ -535,20 +579,22 @@ pub async fn step_once_with_peer_lock(
                     let age_since_close = now - (bts + HOUR_MS);
                     let is_latest = bts == latest_closed_bar_ts;
                     let allow_new = is_latest && age_since_close <= LIVE_SIGNAL_WINDOW_MS;
-                    let oi_by_sym = if allow_new
-                        && (state.config.b_oi_surge_chg6_pct > 0.0 || state.config.d_min_oi_to_vol24 > 0.0)
-                    {
-                        let bd_syms = state.preview_bd_oi_symbols(
+                    let need_enrich = allow_new
+                        && (state.config.a_sniper_enabled
+                            || state.config.b_oi_surge_chg6_pct > 0.0
+                            || state.config.d_min_oi_to_vol24 > 0.0);
+                    let (oi_by_sym, taker_by_sym) = if need_enrich {
+                        let (oi_syms, a_short_syms) = state.preview_enrichment_symbols(
                             bts,
                             &bars_by_sym,
                             &funding_by_sym,
                             &cache.eligible,
                         );
-                        if bd_syms.is_empty() {
+                        let oi_map = if oi_syms.is_empty() {
                             None
                         } else {
                             let mut mp = HashMap::new();
-                            for sym in bd_syms {
+                            for sym in oi_syms {
                                 let qv24 = bars_by_sym
                                     .get(&sym)
                                     .map(|b| closed_qv24_usd(b, bts))
@@ -561,11 +607,26 @@ pub async fn step_once_with_peer_lock(
                                 }
                             }
                             Some(mp)
-                        }
+                        };
+                        let taker_map = if a_short_syms.is_empty() {
+                            None
+                        } else {
+                            let mut mp = HashMap::new();
+                            for sym in a_short_syms {
+                                let (snap, _lat) =
+                                    fetch_symbol_taker_ls_snapshot(&client, &base, &sym, bts + HOUR_MS)
+                                        .await;
+                                if let Some(s) = snap {
+                                    mp.insert(sym, s);
+                                }
+                            }
+                            Some(mp)
+                        };
+                        (oi_map, taker_map)
                     } else {
-                        None
+                        (None, None)
                     };
-                    state.process_closed_bar_with_oi(
+                    state.process_closed_bar_with_enrichment(
                         bts,
                         &bars_by_sym,
                         &funding_by_sym,
@@ -573,6 +634,7 @@ pub async fn step_once_with_peer_lock(
                         Some(&mark_prices),
                         allow_new,
                         oi_by_sym.as_ref(),
+                        taker_by_sym.as_ref(),
                     );
                     if was_cold && is_latest && !allow_new {
                         let mins = (age_since_close / 60_000).max(1);

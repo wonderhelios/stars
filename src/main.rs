@@ -130,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
     let addr = std::env::var("STARS_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let _ = sq_mode_tag;
-    info!("stars Limit-OCO V3.0 Unified A+B+C+D (mode={mode_tag}) listening on http://{addr}");
+    info!("stars Limit-OCO V3.3 Unified A+B+C+D (mode={mode_tag}) listening on http://{addr}");
     info!(
         "limitoco shadow/live: {} | {}",
         shadow_path.display(),

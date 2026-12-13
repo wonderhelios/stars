@@ -16,29 +16,7 @@ pub(super) async fn limitoco_status(State(state): State<AppState>) -> Response {
     // Refresh real-time mark prices (5s cached) whenever positions or pending orders exist
     // so open-position mark_px, unreal_pnl, unreal_r, and OCO progress bar are always live.
     if !snap.positions.is_empty() || !snap.pending.is_empty() {
-        let now = crate::limitoco::now_ms();
-        let cached = {
-            let g = state.live_marks.lock().await;
-            if now - g.0 < 5_000 && !g.1.is_empty() {
-                Some((g.0, g.1.clone()))
-            } else {
-                None
-            }
-        };
-        let marks_opt = if let Some(hit) = cached {
-            Some(hit)
-        } else if let Ok(fresh) = crate::limitoco::fetch_live_marks_fast(&snap.config.proxy_url).await {
-            if !fresh.is_empty() {
-                let mut g = state.live_marks.lock().await;
-                *g = (now, fresh.clone());
-                Some((now, fresh))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some((m_ts, marks)) = marks_opt {
+        if let Some((m_ts, marks)) = state.cached_live_marks(&snap.config.proxy_url).await {
             snap.recompute_stats(&marks, m_ts, false);
             snap.record_history_point(m_ts, snap.curve_equity(), snap.gross_leverage);
             snap.last_update = snap.last_update.max(m_ts);
@@ -102,6 +80,18 @@ pub(super) struct LimitOcoConfigBody {
     b_oi_surge_risk_mult: Option<f64>,
     b_pend_runaway_frac: Option<f64>,
     d_min_oi_to_vol24: Option<f64>,
+    a_sniper_enabled: Option<bool>,
+    a_sniper_shadow_only: Option<bool>,
+    a_sniper_oi_drop_pct: Option<f64>,
+    a_sniper_oi_boost: Option<f64>,
+    a_sniper_taker_ls_max: Option<f64>,
+    a_sniper_vol_cut: Option<f64>,
+    a_sniper_min_oiv: Option<f64>,
+    a_sniper_penalty_mult: Option<f64>,
+    a_sniper_min_mult: Option<f64>,
+    a_sniper_max_mult: Option<f64>,
+    d_tp1_rr: Option<f64>,
+    d_tp1_frac: Option<f64>,
     top_n_liquid: Option<usize>,
     min_daily_vol_usd: Option<f64>,
     enabled_a: Option<bool>,
@@ -197,6 +187,18 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.b_oi_surge_risk_mult { cfg.b_oi_surge_risk_mult = v; }
     if let Some(v) = body.b_pend_runaway_frac { cfg.b_pend_runaway_frac = v; }
     if let Some(v) = body.d_min_oi_to_vol24 { cfg.d_min_oi_to_vol24 = v; }
+    if let Some(v) = body.a_sniper_enabled { cfg.a_sniper_enabled = v; }
+    if let Some(v) = body.a_sniper_shadow_only { cfg.a_sniper_shadow_only = v; }
+    if let Some(v) = body.a_sniper_oi_drop_pct { cfg.a_sniper_oi_drop_pct = v; }
+    if let Some(v) = body.a_sniper_oi_boost { cfg.a_sniper_oi_boost = v; }
+    if let Some(v) = body.a_sniper_taker_ls_max { cfg.a_sniper_taker_ls_max = v; }
+    if let Some(v) = body.a_sniper_vol_cut { cfg.a_sniper_vol_cut = v; }
+    if let Some(v) = body.a_sniper_min_oiv { cfg.a_sniper_min_oiv = v; }
+    if let Some(v) = body.a_sniper_penalty_mult { cfg.a_sniper_penalty_mult = v; }
+    if let Some(v) = body.a_sniper_min_mult { cfg.a_sniper_min_mult = v; }
+    if let Some(v) = body.a_sniper_max_mult { cfg.a_sniper_max_mult = v; }
+    if let Some(v) = body.d_tp1_rr { cfg.d_tp1_rr = v; }
+    if let Some(v) = body.d_tp1_frac { cfg.d_tp1_frac = v; }
     if let Some(v) = body.top_n_liquid { cfg.top_n_liquid = v; }
     if let Some(v) = body.min_daily_vol_usd { cfg.min_daily_vol_usd = v; }
     if let Some(v) = body.enabled_a { cfg.enabled_a = v; }
@@ -241,7 +243,7 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 6hOI>{:.1}%→{:.2}x · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 6hOI>{:.1}%→{:.2}x · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade_for("A") * 100.0,
                 cfg.risk_per_trade_for("B") * 100.0,
@@ -252,6 +254,7 @@ pub(super) async fn limitoco_config_save(
                 cfg.sleeve_a_max_same_side_short,
                 cfg.a_tp1_rr,
                 cfg.a_tp2_rr,
+                if !cfg.a_sniper_enabled { "关" } else if cfg.a_sniper_shadow_only { "影子" } else { "开" },
                 cfg.b_rsi2_min,
                 cfg.b_inv_sl_ref * 100.0,
                 cfg.b_btc_surge_guard_pct * 100.0,
@@ -268,6 +271,11 @@ pub(super) async fn limitoco_config_save(
                 cfg.d_top_n_liquid,
                 cfg.d_max_funding_bp,
                 cfg.d_min_oi_to_vol24,
+                if cfg.d_has_partial_tp() {
+                    format!("{:.0}%@{:.1}R", cfg.d_tp1_frac * 100.0, cfg.d_tp1_rr)
+                } else {
+                    "关".into()
+                },
                 cfg.d_ema_exit_period,
                 cfg.max_pos_lev,
                 cfg.max_total_gross_lev,
@@ -404,9 +412,9 @@ pub(super) async fn limitoco_start(State(state): State<AppState>) -> Response {
             "",
             "",
             if is_live {
-                "启动币安 USD-M 实盘引擎 (全仓单向 · V2.6)".into()
+                "启动币安 USD-M 实盘引擎 (全仓单向 · V3.3)".into()
             } else {
-                "启动 Limit-OCO V2.6 影子引擎".into()
+                "启动 Limit-OCO V3.3 影子引擎".into()
             },
         );
         let p = state.active_path(&guard.config.mode);

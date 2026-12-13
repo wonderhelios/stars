@@ -381,6 +381,7 @@ mod tests {
             is_market_entry: false,
             ema_exit_px: 0.0,
             risk_mult: 1.0,
+            vol_ratio: 0.0,
         };
         assert!(!st.place_pending(short_sig.clone(), 1_735_689_600_000, Some(0.0461)));
         assert!(st.pending.is_empty());
@@ -413,6 +414,7 @@ mod tests {
             is_market_entry: false,
             ema_exit_px: 0.0,
             risk_mult: 1.0,
+            vol_ratio: 0.0,
         };
         assert!(!st.place_pending(long_sig, 1_735_689_600_000, Some(99.5)));
         assert!(!st.pending.contains_key("ETHUSDT"));
@@ -442,6 +444,7 @@ mod tests {
             is_market_entry: false,
             ema_exit_px: 0.0,
             risk_mult: 1.0,
+            vol_ratio: 0.0,
         };
         // Legitimately placed at 01:00 while mark was 0.04554 (below sell limit)
         assert!(st.place_pending(sig, 1_735_689_600_000, Some(0.04554)));
@@ -494,6 +497,7 @@ mod tests {
             is_market_entry: false,
             ema_exit_px: 0.0,
             risk_mult: 1.0,
+            vol_ratio: 0.0,
         };
         // Sleeve A short: limit=100, tp=90 -> stays at 100% (90.0)
         let sig_a = SignalOrder {
@@ -517,6 +521,7 @@ mod tests {
             is_market_entry: false,
             ema_exit_px: 0.0,
             risk_mult: 1.0,
+            vol_ratio: 3.0,
         };
         assert!(st.place_pending(sig_b, 1_735_689_600_000, Some(99.0)));
         assert!(st.place_pending(sig_a, 1_735_689_600_000, Some(99.0)));
@@ -2284,7 +2289,11 @@ mod tests {
         let dpos = &st.positions["AXSUSDT"];
         assert_eq!(dpos.sleeve, "D");
         assert!(dpos.is_ema_trailing());
-        assert_eq!(dpos.tp_px, 0.0);
+        assert!(dpos.has_d_partial_tp());
+        assert_eq!(dpos.tp2_px, 0.0);
+        assert!((dpos.tp1_frac - 0.30).abs() < 1e-12);
+        let exp_tp1 = dpos.entry_px + 1.40 * (dpos.entry_px - dpos.sl_px);
+        assert!((dpos.tp_px - exp_tp1).abs() < 1e-9);
         // Independent 0.5%R sizing ($50 on $10,000), NOT 0.8%R ($80)
         assert!((dpos.risk_usd - 50.0).abs() < 2.0, "expected ~50 risk_usd, got {}", dpos.risk_usd);
         assert_eq!(st.funnel.d_entered, 1);
@@ -2432,10 +2441,11 @@ mod tests {
         let bar_ts = 1_735_689_600_000i64;
         let bar_close = bar_ts + HOUR_MS;
         let qv24 = 20_000_000.0;
-        // Deliberately unsorted 5m OI rows, including a future point AFTER bar_close that MUST be ignored!
+        // Deliberately unsorted 5m OI rows, including bar_close and future points AFTER (bar_close - 5m) that MUST be ignored!
         let rows = vec![
             (bar_close + 300_000, 9_999.0, 999_000_000.0), // future bar -> forbidden
-            (bar_close - 300_000, 1_050.0, 5_000_000.0),  // 5m before close: latest valid snapshot!
+            (bar_close, 8_888.0, 888_000_000.0),           // exact bar_close (> bar_close - 5m) -> forbidden (matches backtest t+55m)
+            (bar_close - 300_000, 1_050.0, 5_000_000.0),   // 5m before close: latest valid snapshot!
             (bar_close - 6 * HOUR_MS - 300_000, 1_000.0, 4_500_000.0), // 6h prior
             (bar_close - 3_600_000, 1_020.0, 4_800_000.0),
         ];
@@ -2476,6 +2486,7 @@ mod tests {
             is_market_entry: slv == "D",
             ema_exit_px: 0.0,
             risk_mult: 1.0,
+            vol_ratio: 0.0,
         };
 
         // 1. Sleeve B with 6h OI +2.5% (> +1.0%) -> scaled to 0.50x
@@ -2526,5 +2537,267 @@ mod tests {
         });
         let p: PendingOrder = serde_json::from_value(legacy_pend).unwrap();
         assert!((p.effective_risk_mult() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn v33_parse_taker_ls_snapshot_strict_causal_5m_cutoff() {
+        let bar_close = 1_750_000_000_000i64;
+        let rows = vec![
+            (bar_close - 15 * 60_000, 0.92),
+            (bar_close - 5 * 60_000, 1.24),  // exact cutoff (<= bar_close - 5m) -> MUST pick this
+            (bar_close - 4 * 60_000, 0.50),  // too late (> cutoff) -> MUST ignore
+            (bar_close, 0.40),               // bar_close -> MUST ignore
+            (bar_close + 5 * 60_000, 0.30),  // future -> MUST ignore
+        ];
+        let snap = crate::limitoco::signals::parse_taker_ls_snapshot(&rows, bar_close, 42).unwrap();
+        assert!((snap.buy_sell_ratio - 1.24).abs() < 1e-12);
+        assert_eq!(snap.timestamp_ms, bar_close - 5 * 60_000);
+        assert_eq!(snap.latency_ms, 42);
+
+        // Stale snapshot (> 2h before cutoff) must return None
+        let stale = vec![(bar_close - 3 * HOUR_MS, 1.30)];
+        assert!(crate::limitoco::signals::parse_taker_ls_snapshot(&stale, bar_close, 10).is_none());
+    }
+
+    #[test]
+    fn v33_apply_a_sniper_4f_factors_clamping_shadow_and_fail_open() {
+        use super::TakerLsSnapshot;
+        let bar_close = 1_750_000_000_000i64;
+        let cfg = LimitOcoConfig::default();
+        assert!(cfg.a_sniper_enabled);
+        assert!(!cfg.a_sniper_shadow_only);
+
+        let mk_a = |side: i8, vol_ratio: f64| SignalOrder {
+            sleeve: "A".into(),
+            symbol: "NEARUSDT".into(),
+            side,
+            limit_px: 2.50,
+            sl_px: if side == -1 { 2.75 } else { 2.25 },
+            tp_px: if side == -1 { 2.20 } else { 2.80 },
+            tp2_px: if side == -1 { 2.05 } else { 2.95 },
+            tp1_frac: 0.50,
+            expire_bars: 12,
+            max_hold_bars: 168,
+            score: vol_ratio,
+            sl_pct: 0.10,
+            tp_pct: 0.12,
+            signal_close: 2.48,
+            atr24: 0.08,
+            funding_rate: 0.0001,
+            reason: "7d向下放量跌破".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
+            risk_mult: 1.0,
+            vol_ratio,
+        };
+
+        // 1. A Long is untouched
+        let mut a_long = mk_a(1, 1.5);
+        assert!(crate::limitoco::signals::apply_a_sniper_4f(&cfg, &mut a_long, None, None, bar_close).is_none());
+        assert!((a_long.risk_mult - 1.0).abs() < 1e-12);
+
+        // 2. Strong deleveraging crash breakdown: oi_chg6=-3.5%, taker_ls=0.80, vol=3.5x, oiv=0.40 -> 1.40x boost
+        let mut s_boost = mk_a(-1, 3.5);
+        let oi_drop = OiMetricsSnapshot { oi_chg6: Some(-0.035), oi_to_vol24: Some(0.40), oi_usd: Some(4e7) };
+        let tkr_sell = TakerLsSnapshot { buy_sell_ratio: 0.80, timestamp_ms: bar_close - 5 * 60_000, latency_ms: 25 };
+        let log1 = crate::limitoco::signals::apply_a_sniper_4f(&cfg, &mut s_boost, Some(&oi_drop), Some(&tkr_sell), bar_close).unwrap();
+        assert!((s_boost.risk_mult - 1.40).abs() < 1e-12);
+        assert!(log1.contains("1.40x"));
+
+        // 3. All 3 penalties triggered (taker_ls=1.30, vol=1.8x, oiv=0.10 -> 0.5^3 = 0.125 -> floor clamped to 0.20x)
+        let mut s_floor = mk_a(-1, 1.8);
+        let oi_weak = OiMetricsSnapshot { oi_chg6: Some(0.01), oi_to_vol24: Some(0.10), oi_usd: Some(5e6) };
+        let tkr_buy = TakerLsSnapshot { buy_sell_ratio: 1.30, timestamp_ms: bar_close - 5 * 60_000, latency_ms: 30 };
+        let log2 = crate::limitoco::signals::apply_a_sniper_4f(&cfg, &mut s_floor, Some(&oi_weak), Some(&tkr_buy), bar_close).unwrap();
+        assert!((s_floor.risk_mult - 0.20).abs() < 1e-12);
+        assert!(log2.contains("0.20x"));
+
+        // 4. Fail-open when OI & taker_ls are None (only vol_ratio < 2.5 applies -> 0.50x)
+        let mut s_failopen = mk_a(-1, 2.0);
+        let log3 = crate::limitoco::signals::apply_a_sniper_4f(&cfg, &mut s_failopen, None, None, bar_close).unwrap();
+        assert!((s_failopen.risk_mult - 0.50).abs() < 1e-12);
+        assert!(log3.contains("fail-open"));
+
+        // 5. Shadow-only mode logs counterfactual 0.20x without modifying risk_mult (stays 1.0x)
+        let mut cfg_shadow = LimitOcoConfig::default();
+        cfg_shadow.a_sniper_shadow_only = true;
+        let mut s_sh = mk_a(-1, 1.8);
+        let log4 = crate::limitoco::signals::apply_a_sniper_4f(&cfg_shadow, &mut s_sh, Some(&oi_weak), Some(&tkr_buy), bar_close).unwrap();
+        assert!((s_sh.risk_mult - 1.0).abs() < 1e-12);
+        assert!(log4.contains("影子"));
+        assert!(log4.contains("0.20x"));
+    }
+
+    #[test]
+    fn v33_effective_risk_mult_never_promotes_zero_or_negative_to_full_size() {
+        let mut sig = SignalOrder {
+            sleeve: "A".into(),
+            symbol: "TESTUSDT".into(),
+            side: -1,
+            limit_px: 100.0,
+            sl_px: 110.0,
+            tp_px: 88.0,
+            tp2_px: 82.0,
+            tp1_frac: 0.5,
+            expire_bars: 12,
+            max_hold_bars: 168,
+            score: 2.0,
+            sl_pct: 0.10,
+            tp_pct: 0.12,
+            signal_close: 99.0,
+            atr24: 3.0,
+            funding_rate: 0.0,
+            reason: "t".into(),
+            is_market_entry: false,
+            ema_exit_px: 0.0,
+            risk_mult: 0.0,
+            vol_ratio: 2.0,
+        };
+        assert_eq!(sig.effective_risk_mult(), 0.0);
+        sig.risk_mult = -0.25;
+        assert_eq!(sig.effective_risk_mult(), 0.0);
+        sig.risk_mult = 0.20;
+        assert!((sig.effective_risk_mult() - 0.20).abs() < 1e-12);
+        sig.risk_mult = f64::NAN;
+        assert!((sig.effective_risk_mult() - 1.0).abs() < 1e-12);
+
+        // Zero risk_mult must also be skipped by place_pending WITHOUT emitting a misleading SIGNAL log
+        sig.risk_mult = 0.0;
+        let mut st = LimitOcoState::new_with_config(LimitOcoConfig::default(), 1_735_689_600_000);
+        let ev_before = st.events.len();
+        assert!(!st.place_pending(sig.clone(), 1_735_689_600_000, Some(99.0)));
+        assert!(st.pending.is_empty());
+        assert_eq!(st.events.len(), ev_before);
+
+        // apply_a_sniper_4f must NEVER promote a 0.0 risk_mult signal back up to a_sniper_min_mult (0.20)
+        let cfg = LimitOcoConfig::default();
+        let mut zero_a = sig;
+        zero_a.risk_mult = 0.0;
+        let _ = crate::limitoco::signals::apply_a_sniper_4f(&cfg, &mut zero_a, None, None, 1_750_000_000_000);
+        assert_eq!(zero_a.risk_mult, 0.0);
+
+        // aggregate_closing_fills must reject partial userTrades (< 98% of orig_qty) so delayed fills never wipe remaining PnL
+        let partial_fills = vec![super::binance::BinanceTradeFill {
+            symbol: "ETCUSDT".into(),
+            order_id: 10,
+            time: 1_750_000_000_000,
+            price: 114.0,
+            qty: 3.0,
+            realized_pnl: 42.0,
+            commission: 0.068,
+            commission_asset: "USDT".into(),
+        }];
+        assert!(super::live_exec::aggregate_closing_fills(&partial_fills, 10.0, 0.0008).is_none());
+        let full_fills = vec![
+            partial_fills[0].clone(),
+            super::binance::BinanceTradeFill {
+                symbol: "ETCUSDT".into(),
+                order_id: 11,
+                time: 1_750_000_001_000,
+                price: 98.0,
+                qty: 7.0,
+                realized_pnl: -14.0,
+                commission: 0.55,
+                commission_asset: "USDT".into(),
+            },
+        ];
+        let agg = super::live_exec::aggregate_closing_fills(&full_fills, 10.0, 0.0008).unwrap();
+        assert!((agg.pnl_gross - 28.0).abs() < 1e-9);
+        assert!((agg.vwap_px.unwrap() - 102.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn v33_strategy_d_pure_partial_tp_and_legacy_compat() {
+        // 1. Legacy JSON config without V3.3 fields deserializes cleanly with V3.3 defaults
+        let legacy_cfg = json!({"mode": "live", "risk_tier": "smooth+", "risk_per_trade": 0.008});
+        let mut cfg: LimitOcoConfig = serde_json::from_value(legacy_cfg).unwrap();
+        cfg.sanitize();
+        assert!(cfg.a_sniper_enabled);
+        assert!(!cfg.a_sniper_shadow_only);
+        assert!((cfg.d_tp1_rr - 1.40).abs() < 1e-12);
+        assert!((cfg.d_tp1_frac - 0.30).abs() < 1e-12);
+        assert!(cfg.d_has_partial_tp());
+
+        // 2. Shadow Strategy D position with 30% @ +1.4R TP1 + EMA18 exit (NO SL change!)
+        let mut st = LimitOcoState::new_with_config(cfg, 1_735_689_600_000);
+        // entry=100, sl=90 (1R=10), tp1=114 (+1.4R), orig_qty=10 (risk=$100, tp1_qty=3, tp2_qty=7)
+        let mut d_pos = OpenPosition {
+            sleeve: "D".into(),
+            symbol: "ETCUSDT".into(),
+            asset_class: "crypto".into(),
+            side: 1,
+            entry_ts: 1_735_689_600_000,
+            last_fund_ts: 1_735_689_600_000,
+            entry_px: 100.0,
+            mark_px: 100.0,
+            qty: 10.0,
+            orig_qty: 10.0,
+            notional: 1000.0,
+            risk_usd: 100.0,
+            sl_px: 90.0,
+            tp_px: 114.0,
+            tp2_px: 0.0,
+            tp1_frac: 0.30,
+            tp1_qty: 3.0,
+            tp2_qty: 7.0,
+            sl_pct: 10.0,
+            tp_pct: 14.0,
+            max_hold_bars: 168,
+            max_hold_hours: 168,
+            hold_bars: 10,
+            hold_hours: 10,
+            fee_usd: 0.8,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "test_d".into(),
+            sl_order_id: Some(9001),
+            tp_order_id: Some(9002),
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
+            ema_exit_px: 102.0,
+            ema_exit_period: 18,
+            ema_min_hold: 6,
+            is_live: false,
+        };
+        assert!(d_pos.is_ema_trailing());
+        assert!(d_pos.has_d_partial_tp());
+        assert!(d_pos.has_partial_tp());
+        assert!(!d_pos.has_ladder());
+
+        // Trigger TP1 fill (30% @ 114 -> +$42 gross); SL must remain untouched at 90.0!
+        st.apply_shadow_tp1_fill(1_735_693_200_000, &mut d_pos);
+        assert!(d_pos.tp1_filled);
+        assert!((d_pos.sl_px - 90.0).abs() < 1e-12);
+        assert!((d_pos.qty - 7.0).abs() < 1e-12);
+        assert!((d_pos.tp1_filled_qty - 3.0).abs() < 1e-12);
+        assert!((d_pos.partial_realized_pnl - 42.0).abs() < 1e-9);
+
+        // Remaining 70% closes at 98.0 via EMA18 -> combined gross = +42 + 7*(98-100) = +$28 (instead of -$20!)
+        let rem_pnl = d_pos.qty * (98.0 - d_pos.entry_px);
+        let rem_fee = d_pos.qty * 98.0 * st.config.time_exit_cost;
+        let (c_px, c_fee, c_pnl) = LimitOcoState::combine_exit_with_partial(&d_pos, 98.0, rem_fee, rem_pnl);
+        assert!((c_pnl - 28.0).abs() < 1e-9);
+        assert!((c_px - 102.8).abs() < 1e-9);
+        st.record_closed_trade(1_735_696_800_000, &d_pos, c_px, c_fee, c_pnl, "TP1+EMA18");
+        assert_eq!(st.trades.len(), 1);
+        assert_eq!(st.trades[0].reason, "TP1+EMA18");
+        assert!(st.trades[0].net_pnl > 25.0);
+
+        // 3. Expected exit px for TP1+SL on D partial TP computes exact qty-weighted blend: 0.3*114 + 0.7*90 = 97.2
+        assert!((d_pos.expected_exit_px_for("TP1+SL", 97.0) - 97.2).abs() < 1e-9);
+
+        // 4. Legacy live D position (tp_px == 0.0, like existing ETCUSDT) has !has_d_partial_tp()
+        let mut legacy_d = d_pos.clone();
+        legacy_d.tp_px = 0.0;
+        legacy_d.tp1_frac = 1.0;
+        legacy_d.tp1_filled = false;
+        assert!(!legacy_d.has_d_partial_tp());
+        assert!(!legacy_d.has_partial_tp());
     }
 }

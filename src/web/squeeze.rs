@@ -15,29 +15,7 @@ pub(super) async fn squeeze_status(State(state): State<AppState>) -> Response {
 
     // Refresh real-time mark prices (5s shared cache) whenever open positions exist
     if !snap.positions.is_empty() {
-        let now = crate::limitoco::now_ms();
-        let cached = {
-            let g = state.live_marks.lock().await;
-            if now - g.0 < 5_000 && !g.1.is_empty() {
-                Some((g.0, g.1.clone()))
-            } else {
-                None
-            }
-        };
-        let marks_opt = if let Some(hit) = cached {
-            Some(hit)
-        } else if let Ok(fresh) = crate::limitoco::fetch_live_marks_fast(&snap.config.proxy_url).await {
-            if !fresh.is_empty() {
-                let mut g = state.live_marks.lock().await;
-                *g = (now, fresh.clone());
-                Some((now, fresh))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some((m_ts, marks)) = marks_opt {
+        if let Some((m_ts, marks)) = state.cached_live_marks(&snap.config.proxy_url).await {
             snap.recompute_stats(&marks, m_ts, false);
             snap.record_history_point(m_ts, snap.curve_equity(), snap.gross_leverage);
             snap.last_update = snap.last_update.max(m_ts);
