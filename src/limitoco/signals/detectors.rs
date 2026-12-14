@@ -14,7 +14,6 @@ pub fn detect_sleeve_a(
     const LOOKBACK: usize = 168;
     const LIMIT_ATR: f64 = 0.15;
     const SL_ATR: f64 = 2.8;
-    let vol_mult = cfg.a_vol_mult;
 
     if idx < 340 || idx >= bars.len() {
         return (None, "warmup");
@@ -54,7 +53,7 @@ pub fn detect_sleeve_a(
     if side == 0 {
         return (None, "no_cross");
     }
-    if qv < vol_mult * avg_qv {
+    if qv < cfg.a_vol_mult_for_side(side) * avg_qv {
         return (None, "a_vol_blocked");
     }
     if side == 1 && !btc.bull_ok {

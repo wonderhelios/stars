@@ -235,11 +235,14 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
     const bSurgeLabel = bSurgeThresh > 0 ? ` · BTC6h<+${(bSurgeThresh * 100).toFixed(1).replace(/\.0$/, "")}%` : "";
     const bRsiMin = Number(cfg.b_rsi2_min ?? 87.5);
     const bRsiLabel = bRsiMin.toFixed(1).replace(/\.0$/, "");
+    const bCbMutexActive = cfg.b_cb_mutex_pause !== false && (btc.crash_guard_active || posList.some((p) => p.sleeve === "C"));
     const bGate = !cfg.enabled_b
       ? "已关闭"
       : btc.b_surge_guard_active
         ? `BTC急拉避险暂停 (BTC6h ${fmtPct((btc.ret6h || 0) * 100, 1, true)})`
-        : `扫描中 (72h≥+6% · RSI2≥${bRsiLabel} · 正费率${bSurgeLabel})`;
+        : bCbMutexActive
+          ? "CB暴跌互斥暂停 (持C或BTC≤-6%)"
+          : `扫描中 (72h≥+6% · RSI2≥${bRsiLabel} · 正费率${bSurgeLabel})`;
     const cDropPct = Math.round((Number(cfg.c_coin_drop24_pct ?? 0.10)) * 100);
     const cRsiMax = Math.round(Number(cfg.c_rsi2_max ?? 10));
     const cGate = !cfg.enabled_c
@@ -258,7 +261,7 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
         <span class="ap-cost-summary">
           <span>策略 A：<b class="${btc.crash_guard_active ? "warn" : ""}">${esc(aGate)}</b></span>
           <span class="sep">·</span>
-          <span>策略 B：<b class="${btc.b_surge_guard_active ? "warn" : ""}">${esc(bGate)}</b></span>
+          <span>策略 B：<b class="${btc.b_surge_guard_active || bCbMutexActive ? "warn" : ""}">${esc(bGate)}</b></span>
           <span class="sep">·</span>
           <span>策略 C：<b class="${btc.crash_guard_active && cfg.enabled_c ? "pos" : ""}">${esc(cGate)}</b></span>
           <span class="sep">·</span>

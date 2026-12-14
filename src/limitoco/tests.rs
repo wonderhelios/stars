@@ -121,8 +121,8 @@ mod tests {
             high: 106.0,
             low: 101.8,
             close: 105.5,
-            volume: 30_000.0,
-            quote_volume: 3_500_000.0,
+            volume: 38_000.0,
+            quote_volume: 4_000_000.0,
         };
         let ind = compute_indicators(&bars, &[(bars[0].open_time_ms, 0.0)], 0.35, 72);
 
@@ -1137,7 +1137,8 @@ mod tests {
         assert!(rows.iter().any(|r| r.symbol == "NEARUSDT" && r.sleeve == "A" && r.status == "near"));
         assert!(rows.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "near"));
 
-        // Crash-guarded BTC regime -> NEARUSDT (A) flips to "blocked" ("暴跌防追空"), RIPUSDT (B) stays "near"
+        // Crash-guarded BTC regime -> NEARUSDT (A) flips to "blocked" ("暴跌防追空"),
+        // and under V3.4 CB crash mutex (default on) RIPUSDT (B) also flips to "blocked" ("CB暴跌互斥").
         let btc_crash = BtcRegime {
             ret24h: -0.14,
             crash_guard_active: true,
@@ -1155,9 +1156,27 @@ mod tests {
             &cooldowns,
             bar_close_ms,
         );
-        assert_eq!(near2, 1);
+        assert_eq!(near2, 0);
         assert!(rows2.iter().any(|r| r.symbol == "NEARUSDT" && r.status == "blocked" && r.blocker == "暴跌防追空"));
-        assert!(rows2.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "near"));
+        assert!(rows2.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "blocked" && r.blocker == "CB暴跌互斥"));
+
+        // With b_cb_mutex_pause disabled, RIPUSDT (B) stays "near" during crash guard.
+        let mut cfg_no_mutex = cfg.clone();
+        cfg_no_mutex.b_cb_mutex_pause = false;
+        let (rows3, _ready3, near3) = build_candidate_radar(
+            &top_liquid,
+            &empty_d,
+            &sliced,
+            &empty_f,
+            &btc_crash,
+            &cfg_no_mutex,
+            &open_syms,
+            &pend_syms,
+            &cooldowns,
+            bar_close_ms,
+        );
+        assert_eq!(near3, 1);
+        assert!(rows3.iter().any(|r| r.symbol == "RIPUSDT" && r.sleeve == "B" && r.status == "near"));
     }
 
     #[test]
@@ -1748,7 +1767,7 @@ mod tests {
         cfg_off.b_inv_sl_ref = 0.0;
         assert!((cfg_off.risk_scale_for("B", 0.18) - 1.0).abs() < 1e-12);
 
-        // 2) Sleeve A a_vol_mult = 1.20 passes 1.25x breakout while blocking 1.15x
+        // 2) Sleeve A: a_long_vol_mult defaults to 2.50x (blocks 1.25x long), and when lowered to 1.20x passes 1.25x while blocking 1.15x
         let t0 = 1_750_000_000_000i64;
         let mut up_px: Vec<f64> = (0..380).map(|i| 100.0 + (i as f64) * 0.05).collect();
         let a_idx = up_px.len() - 1;
@@ -1771,13 +1790,15 @@ mod tests {
             funding_rate: 0.0,
             label: "多头".into(),
         };
-        let (sa_ok, ta_ok) = detect_sleeve_a("ETHUSDT", &a_bars_pass, &a_ind_pass, a_idx, &btc_bull, &cfg);
-        assert!(sa_ok.is_some(), "1.25x vol should pass V2.5 a_vol_mult=1.20, got {ta_ok}");
+        let mut cfg_v25 = cfg.clone();
+        cfg_v25.a_long_vol_mult = 1.20;
+        let (sa_ok, ta_ok) = detect_sleeve_a("ETHUSDT", &a_bars_pass, &a_ind_pass, a_idx, &btc_bull, &cfg_v25);
+        assert!(sa_ok.is_some(), "1.25x vol should pass V2.5 a_long_vol_mult=1.20, got {ta_ok}");
 
         let mut a_bars_low = a_bars_pass.clone();
         a_bars_low[a_idx].quote_volume = 5_000_000.0 * 1.15;
         let a_ind_low = compute_indicators(&a_bars_low, &[], 0.35, 72);
-        let (sa_blk, ta_blk) = detect_sleeve_a("ETHUSDT", &a_bars_low, &a_ind_low, a_idx, &btc_bull, &cfg);
+        let (sa_blk, ta_blk) = detect_sleeve_a("ETHUSDT", &a_bars_low, &a_ind_low, a_idx, &btc_bull, &cfg_v25);
         assert!(sa_blk.is_none());
         assert_eq!(ta_blk, "a_vol_blocked");
 
@@ -2815,5 +2836,83 @@ mod tests {
         legacy_d.tp1_filled = false;
         assert!(!legacy_d.has_d_partial_tp());
         assert!(!legacy_d.has_partial_tp());
+    }
+
+    #[test]
+    fn v34_al25_and_cb_mutex_gates_and_legacy_compat() {
+        // 1. Legacy V3.3 JSON without V3.4 fields deserializes seamlessly to defaults (2.50x / true)
+        let mut cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live","a_vol_mult":1.20}"#).unwrap();
+        cfg.sanitize();
+        assert!((cfg.a_vol_mult - 1.20).abs() < 1e-12);
+        assert!((cfg.a_long_vol_mult - 2.50).abs() < 1e-12);
+        assert!(cfg.b_cb_mutex_pause);
+        assert!((cfg.a_vol_mult_for_side(1) - 2.50).abs() < 1e-12);
+        assert!((cfg.a_vol_mult_for_side(-1) - 1.20).abs() < 1e-12);
+
+        // 2. Sleeve A Long requires >= 2.5x while Sleeve A Short still passes at 1.25x
+        let t0 = 1_750_000_000_000i64;
+        let mut up_px: Vec<f64> = (0..380).map(|i| 100.0 + (i as f64) * 0.05).collect();
+        let idx = up_px.len() - 1;
+        up_px[idx - 1] = 117.0;
+        up_px[idx] = 126.0;
+        let mut long_22 = make_bars(&up_px, 0.005, 5_000_000.0, t0);
+        long_22[idx].quote_volume = 5_000_000.0 * 2.2;
+        let ind_22 = compute_indicators(&long_22, &[], 0.35, 72);
+        let btc_bull = BtcRegime {
+            bar_ts: long_22[idx].open_time_ms,
+            price: 100_000.0,
+            ema168: 95_000.0,
+            ema336: 90_000.0,
+            bull_ok: true,
+            short_ok: false,
+            ret6h: 0.005,
+            ret24h: 0.01,
+            crash_guard_active: false,
+            b_surge_guard_active: false,
+            funding_rate: 0.0,
+            label: "多头".into(),
+        };
+        let (s_blk, t_blk) = detect_sleeve_a("ETHUSDT", &long_22, &ind_22, idx, &btc_bull, &cfg);
+        assert!(s_blk.is_none());
+        assert_eq!(t_blk, "a_vol_blocked");
+
+        let mut long_26 = long_22.clone();
+        long_26[idx].quote_volume = 5_000_000.0 * 2.6;
+        let ind_26 = compute_indicators(&long_26, &[], 0.35, 72);
+        let (s_ok, t_ok) = detect_sleeve_a("ETHUSDT", &long_26, &ind_26, idx, &btc_bull, &cfg);
+        assert!(s_ok.is_some(), "2.6x long breakout must pass V3.4 a_long_vol_mult=2.50, got {t_ok}");
+
+        // Short breakout at 1.3x still passes (a_vol_mult = 1.20 unchanged)
+        let mut dn_px: Vec<f64> = (0..380).map(|i| 200.0 - (i as f64) * 0.1).collect();
+        dn_px[idx - 1] = 165.0;
+        dn_px[idx] = 152.0;
+        let mut short_13 = make_bars(&dn_px, 0.005, 5_000_000.0, t0);
+        short_13[idx].quote_volume = 5_000_000.0 * 1.30;
+        let ind_s13 = compute_indicators(&short_13, &[], 0.35, 72);
+        let btc_bear = BtcRegime {
+            bar_ts: short_13[idx].open_time_ms,
+            price: 80_000.0,
+            ema168: 85_000.0,
+            ema336: 90_000.0,
+            bull_ok: false,
+            short_ok: true,
+            ret6h: -0.01,
+            ret24h: -0.02,
+            crash_guard_active: false,
+            b_surge_guard_active: false,
+            funding_rate: 0.0,
+            label: "空头".into(),
+        };
+        let (ss_ok, ts_ok) = detect_sleeve_a("SOLUSDT", &short_13, &ind_s13, idx, &btc_bear, &cfg);
+        assert!(ss_ok.is_some(), "1.3x short breakout must still pass a_vol_mult=1.20, got {ts_ok}");
+
+        // 3. CB crash mutex gate: blocks B when has_open_c || btc_crash_guard_active, allows otherwise or when disabled
+        assert!(!cfg.b_paused_by_cb_mutex(false, false));
+        assert!(cfg.b_paused_by_cb_mutex(true, false));
+        assert!(cfg.b_paused_by_cb_mutex(false, true));
+        assert!(cfg.b_paused_by_cb_mutex(true, true));
+        let mut cfg_off = cfg.clone();
+        cfg_off.b_cb_mutex_pause = false;
+        assert!(!cfg_off.b_paused_by_cb_mutex(true, true));
     }
 }

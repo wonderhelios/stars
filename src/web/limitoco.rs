@@ -74,6 +74,8 @@ pub(super) struct LimitOcoConfigBody {
     btc_crash_guard_pct: Option<f64>,
     b_btc_surge_guard_pct: Option<f64>,
     a_vol_mult: Option<f64>,
+    a_long_vol_mult: Option<f64>,
+    b_cb_mutex_pause: Option<bool>,
     b_rsi2_min: Option<f64>,
     b_inv_sl_ref: Option<f64>,
     b_oi_surge_chg6_pct: Option<f64>,
@@ -181,6 +183,8 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.btc_crash_guard_pct { cfg.btc_crash_guard_pct = v; }
     if let Some(v) = body.b_btc_surge_guard_pct { cfg.b_btc_surge_guard_pct = v; }
     if let Some(v) = body.a_vol_mult { cfg.a_vol_mult = v; }
+    if let Some(v) = body.a_long_vol_mult { cfg.a_long_vol_mult = v; }
+    if let Some(v) = body.b_cb_mutex_pause { cfg.b_cb_mutex_pause = v; }
     if let Some(v) = body.b_rsi2_min { cfg.b_rsi2_min = v; }
     if let Some(v) = body.b_inv_sl_ref { cfg.b_inv_sl_ref = v; }
     if let Some(v) = body.b_oi_surge_chg6_pct { cfg.b_oi_surge_chg6_pct = v; }
@@ -243,12 +247,13 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 {:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 6hOI>{:.1}%→{:.2}x · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 多{:.2}/空{:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 6hOI>{:.1}%→{:.2}x / CB互斥({}) · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade_for("A") * 100.0,
                 cfg.risk_per_trade_for("B") * 100.0,
                 cfg.risk_per_trade_for("C") * 100.0,
                 cfg.d_risk_per_trade * 100.0,
+                cfg.a_long_vol_mult,
                 cfg.a_vol_mult,
                 cfg.sleeve_a_max_same_side,
                 cfg.sleeve_a_max_same_side_short,
@@ -260,6 +265,7 @@ pub(super) async fn limitoco_config_save(
                 cfg.b_btc_surge_guard_pct * 100.0,
                 cfg.b_oi_surge_chg6_pct * 100.0,
                 cfg.b_oi_surge_risk_mult,
+                if cfg.b_cb_mutex_pause { "开" } else { "关" },
                 if cfg.enabled_c { "开" } else { "关" },
                 cfg.c_coin_drop24_pct * 100.0,
                 cfg.c_rsi2_max,

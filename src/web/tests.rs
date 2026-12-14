@@ -152,6 +152,8 @@ mod web_tests {
                             "d_min_oi_to_vol24": 0.13,
                             "a_sniper_enabled": true,
                             "a_sniper_shadow_only": true,
+                            "a_long_vol_mult": 2.6,
+                            "b_cb_mutex_pause": false,
                             "d_tp1_rr": 1.4,
                             "d_tp1_frac": 0.30,
                             "d_top_n_liquid": 150,
@@ -193,6 +195,8 @@ mod web_tests {
         assert_eq!(sv["config"]["d_min_oi_to_vol24"], 0.13);
         assert_eq!(sv["config"]["a_sniper_enabled"], true);
         assert_eq!(sv["config"]["a_sniper_shadow_only"], true);
+        assert_eq!(sv["config"]["a_long_vol_mult"], 2.6);
+        assert_eq!(sv["config"]["b_cb_mutex_pause"], false);
         assert_eq!(sv["config"]["d_tp1_rr"], 1.4);
         assert_eq!(sv["config"]["d_tp1_frac"], 0.3);
         assert!(sv["config"]["a_risk_per_trade"].is_null());

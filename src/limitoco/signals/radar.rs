@@ -25,6 +25,8 @@ pub(crate) fn build_candidate_radar(
     const B_RET72_WATCH: f64 = 0.03;
 
     let mut rows: Vec<CandidateRadarRow> = Vec::new();
+    let has_open_c = open_syms.values().any(|p| p.sleeve == "C");
+    let b_cb_mutex_active = cfg.b_paused_by_cb_mutex(has_open_c, btc.crash_guard_active);
 
     for sym in top_liquid {
         if open_syms.contains_key(sym) || pend_syms.contains_key(sym) {
@@ -80,8 +82,8 @@ pub(crate) fn build_candidate_radar(
                         ("blocked", "SL超限".to_string())
                     } else if gap_pct > 0.0 {
                         ("near", "待破7d高".to_string())
-                    } else if vol_ratio < cfg.a_vol_mult {
-                        ("blocked", format!("量比<{:.2}x", cfg.a_vol_mult))
+                    } else if vol_ratio < cfg.a_long_vol_mult {
+                        ("blocked", format!("量比<{:.2}x", cfg.a_long_vol_mult))
                     } else {
                         ("ready", "已达标".to_string())
                     };
@@ -173,6 +175,8 @@ pub(crate) fn build_candidate_radar(
                         ("blocked", "冷却中".to_string())
                     } else if btc.b_surge_guard_active {
                         ("blocked", "BTC急拉避险".to_string())
+                    } else if b_cb_mutex_active {
+                        ("blocked", "CB暴跌互斥".to_string())
                     } else if fr < 0.0 {
                         ("blocked", "负费率拦".to_string())
                     } else if !sl_ok {

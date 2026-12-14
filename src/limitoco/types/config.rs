@@ -172,6 +172,7 @@ pub(super) fn d_daily_loss_r() -> f64 { 6.0 }
 fn d_btc_crash_guard_pct() -> f64 { 0.06 }
 fn d_b_btc_surge_guard_pct() -> f64 { 0.02 }
 fn d_a_vol_mult() -> f64 { 1.20 }
+fn d_a_long_vol_mult() -> f64 { 2.50 }
 fn d_b_rsi2_min() -> f64 { 87.5 }
 fn d_b_inv_sl_ref() -> f64 { 0.09 }
 fn d_b_oi_surge_chg6() -> f64 { 0.010 }
@@ -340,9 +341,15 @@ pub struct LimitOcoConfig {
     /// 策略 B 防 BTC 6h 急拉逼空守卫阈值（V2.4 默认 0.02 即 +2.0%；设为 0 关闭）。
     #[serde(default = "d_b_btc_surge_guard_pct")]
     pub b_btc_surge_guard_pct: f64,
-    /// 策略 A 突破量能倍数下限（V2.5 M2_D_C3 默认 1.20x，宽高原中心 1.05..1.25）。
+    /// 策略 A 空单突破量能倍数下限（V2.5 默认 1.20x）。
     #[serde(default = "d_a_vol_mult")]
     pub a_vol_mult: f64,
+    /// 策略 A 多单突破量能倍数下限（V3.4 默认 2.50x，过滤弱放量假突破多单）。
+    #[serde(default = "d_a_long_vol_mult")]
+    pub a_long_vol_mult: f64,
+    /// 策略 B/C 暴跌互斥保护（V3.4 默认开启）：持仓含 C 或 BTC 24h <= -crash_guard 时暂停新开 B 挂单。
+    #[serde(default = "d_true")]
+    pub b_cb_mutex_pause: bool,
     /// 策略 B 因果日线 RSI(2) 下限（V2.5 M2_D_C3 默认 87.5）。
     #[serde(default = "d_b_rsi2_min")]
     pub b_rsi2_min: f64,
@@ -483,6 +490,8 @@ impl Default for LimitOcoConfig {
             btc_crash_guard_pct: d_btc_crash_guard_pct(),
             b_btc_surge_guard_pct: d_b_btc_surge_guard_pct(),
             a_vol_mult: d_a_vol_mult(),
+            a_long_vol_mult: d_a_long_vol_mult(),
+            b_cb_mutex_pause: true,
             b_rsi2_min: d_b_rsi2_min(),
             b_inv_sl_ref: d_b_inv_sl_ref(),
             b_oi_surge_chg6_pct: d_b_oi_surge_chg6(),
@@ -577,6 +586,16 @@ impl LimitOcoConfig {
         } else {
             1.0
         }
+    }
+
+    /// 策略 A 分方向突破量能门槛（V3.4：做多默认 2.50x，做空保持 1.20x）。
+    pub fn a_vol_mult_for_side(&self, side: i8) -> f64 {
+        if side == 1 { self.a_long_vol_mult } else { self.a_vol_mult }
+    }
+
+    /// 策略 B/C 暴跌互斥门控（V3.4）：持仓含 C 或 BTC 处于暴跌守卫体制时暂停新开 B 单。
+    pub fn b_paused_by_cb_mutex(&self, has_open_c: bool, btc_crash_guard_active: bool) -> bool {
+        self.b_cb_mutex_pause && (has_open_c || btc_crash_guard_active)
     }
 
     /// V3.1 分策略单笔风险比例：A/B/C 未单独设置时回落到 `risk_per_trade`，D 独立。
@@ -799,6 +818,10 @@ impl LimitOcoConfig {
             self.a_vol_mult = d_a_vol_mult();
         }
         self.a_vol_mult = self.a_vol_mult.clamp(0.5, 5.0);
+        if !self.a_long_vol_mult.is_finite() || self.a_long_vol_mult <= 0.0 {
+            self.a_long_vol_mult = d_a_long_vol_mult();
+        }
+        self.a_long_vol_mult = self.a_long_vol_mult.clamp(0.5, 5.0);
         if !self.b_rsi2_min.is_finite() || self.b_rsi2_min <= 0.0 {
             self.b_rsi2_min = d_b_rsi2_min();
         }

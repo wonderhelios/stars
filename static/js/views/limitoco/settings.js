@@ -61,7 +61,8 @@ export function renderSettingsView(ctx) {
             <div class="field"><label>总杠杆上限 (x)</label><input id="lo-f-grosslev" type="number" step="0.5" min="1" max="20" value="${cfg.max_total_gross_lev ?? 4.5}" /></div>
             <div class="field"><label>A 最大止损 (%)</label><input id="lo-f-maxsl" type="number" step="1" min="4" max="25" value="${((cfg.max_sl_pct ?? 0.14) * 100).toFixed(1)}" /></div>
             <div class="field"><label>B 最大止损 (%)</label><input id="lo-f-bmaxsl" type="number" step="1" min="6" max="30" value="${((cfg.b_max_sl_pct ?? 0.20) * 100).toFixed(1)}" /></div>
-            <div class="field"><label>A 突破量比 (x)</label><input id="lo-f-avolm" type="number" step="0.05" min="0.5" max="5" value="${(cfg.a_vol_mult ?? 1.2).toFixed(2)}" /></div>
+            <div class="field"><label>A 空单量比 (x)</label><input id="lo-f-avolm" type="number" step="0.05" min="0.5" max="5" value="${(cfg.a_vol_mult ?? 1.2).toFixed(2)}" /></div>
+            <div class="field"><label>A 多单量比 (x)</label><input id="lo-f-alvolm" type="number" step="0.05" min="0.5" max="5" value="${(cfg.a_long_vol_mult ?? 2.5).toFixed(2)}" /></div>
             <div class="field"><label>A 阶梯 TP1 (R)</label><input id="lo-f-atp1" type="number" step="0.1" min="0.4" max="5" value="${(cfg.a_tp1_rr ?? 1.2).toFixed(1)}" /></div>
             <div class="field"><label>A 阶梯 TP2 (R)</label><input id="lo-f-atp2" type="number" step="0.1" min="0" max="8" value="${(cfg.a_tp2_rr ?? 1.8).toFixed(1)}" /></div>
             <div class="field"><label>A 多单同向上限</label><input id="lo-f-assl" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side ?? 2}" /></div>
@@ -94,8 +95,9 @@ export function renderSettingsView(ctx) {
           </div>
           <div class="check-grid">
             <label class="check-row"><div><strong>复利滚存</strong><small>1R 随权益自动缩放</small></div><input id="lo-f-comp" type="checkbox" ${cfg.compounding !== false ? "checked" : ""} /></label>
-            <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>量比 1.2x · 对称费率 ≤0/≥0 · 阶梯 1.2R/1.8R</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
+            <label class="check-row"><div><strong>策略 A · 7d 突破</strong><small>量比 多2.5/空1.2x · 对称费率 ≤0/≥0 · 阶梯 1.2R/1.8R</small></div><input id="lo-f-ena" type="checkbox" ${cfg.enabled_a !== false ? "checked" : ""} /></label>
             <label class="check-row"><div><strong>策略 B · 3d 急拉空</strong><small>RSI2≥87.5 · 反比SL仓位 · BTC6h守卫</small></div><input id="lo-f-enb" type="checkbox" ${cfg.enabled_b !== false ? "checked" : ""} /></label>
+            <label class="check-row"><div><strong>B/C 暴跌互斥保护</strong><small>持 C 仓或 BTC 24h≤-6% 时暂停新挂 B 单，防双向共振回撤</small></div><input id="lo-f-bcbmut" type="checkbox" ${cfg.b_cb_mutex_pause !== false ? "checked" : ""} /></label>
             <label class="check-row"><div><strong>策略 C · G6 恐慌狙击多</strong><small>BTC≤-6% · 币种≤-10% · 负费率 · 4ATR/0.5R</small></div><input id="lo-f-enc" type="checkbox" ${cfg.enabled_c !== false ? "checked" : ""} /></label>
             <label class="check-row"><div><strong>策略 D · 负费率轧空多</strong><small>Top150纯加密 · 费率≤-0.75bp · 市价+EMA18</small></div><input id="lo-f-end" type="checkbox" ${cfg.enabled_d !== false ? "checked" : ""} /></label>
             <label class="check-row"><div><strong>D 仅限 8h 结算周期</strong><small>排除币安提频至 1h/4h 的极端妖币</small></div><input id="lo-f-d8h" type="checkbox" ${cfg.d_only_8h_funding !== false ? "checked" : ""} /></label>
@@ -230,6 +232,10 @@ export function renderSettingsView(ctx) {
     document.getElementById("lo-f-maxsl").value = "14.0";
     document.getElementById("lo-f-bmaxsl").value = "20.0";
     document.getElementById("lo-f-avolm").value = "1.20";
+    const alVolEl = document.getElementById("lo-f-alvolm");
+    if (alVolEl) alVolEl.value = "2.50";
+    const bCbMutEl = document.getElementById("lo-f-bcbmut");
+    if (bCbMutEl) bCbMutEl.checked = true;
     document.getElementById("lo-f-atp1").value = "1.2";
     document.getElementById("lo-f-atp2").value = "1.8";
     document.getElementById("lo-f-assl").value = "2";
@@ -271,6 +277,7 @@ export function renderSettingsView(ctx) {
     const aSsLong = parseInt(document.getElementById("lo-f-assl")?.value || "2", 10);
     const aSsShort = parseInt(document.getElementById("lo-f-asss")?.value || "3", 10);
     const aVolMult = Number(document.getElementById("lo-f-avolm")?.value) || 1.2;
+    const aLongVolMult = Number(document.getElementById("lo-f-alvolm")?.value) || 2.5;
     const aTp1 = Number(document.getElementById("lo-f-atp1")?.value) || 1.2;
     const aTp2Raw = Number(document.getElementById("lo-f-atp2")?.value);
     const aTp2 = Number.isFinite(aTp2Raw) ? aTp2Raw : 1.8;
@@ -301,6 +308,8 @@ export function renderSettingsView(ctx) {
       max_sl_pct: (Number(document.getElementById("lo-f-maxsl")?.value) || 14) / 100,
       b_max_sl_pct: (Number(document.getElementById("lo-f-bmaxsl")?.value) || 20) / 100,
       a_vol_mult: aVolMult,
+      a_long_vol_mult: aLongVolMult,
+      b_cb_mutex_pause: !!document.getElementById("lo-f-bcbmut")?.checked,
       a_tp1_rr: aTp1,
       a_tp2_rr: aTp2,
       sleeve_a_max_same_side: aSsLong,

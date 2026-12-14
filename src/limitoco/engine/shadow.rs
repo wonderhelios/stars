@@ -343,7 +343,9 @@ impl LimitOcoState {
             }
 
             // Sleeve B
+            let has_open_c = self.positions.values().any(|p| p.sleeve == "C");
             if self.config.enabled_b
+                && !self.config.b_paused_by_cb_mutex(has_open_c, btc_ctx.crash_guard_active)
                 && self.positions.values().filter(|p| p.sleeve == "B").count() < self.config.sleeve_b_max_pos
             {
                 let mut cands = Vec::new();
@@ -739,7 +741,9 @@ impl LimitOcoState {
         }
 
         // Sleeve B
+        let has_open_c = self.positions.values().any(|p| p.sleeve == "C");
         if self.config.enabled_b
+            && !self.config.b_paused_by_cb_mutex(has_open_c, btc_ctx.crash_guard_active)
             && self.positions.values().filter(|p| p.sleeve == "B").count() < self.config.sleeve_b_max_pos
         {
             let mut cands = Vec::new();
@@ -862,7 +866,11 @@ impl LimitOcoState {
                 }
             }
         }
-        if self.config.enabled_b && self.config.b_oi_surge_chg6_pct > 0.0 {
+        let has_open_c = self.positions.values().any(|p| p.sleeve == "C");
+        if self.config.enabled_b
+            && self.config.b_oi_surge_chg6_pct > 0.0
+            && !self.config.b_paused_by_cb_mutex(has_open_c, btc_ctx.crash_guard_active)
+        {
             for sym in &top_liquid {
                 if self.positions.contains_key(sym) || self.pending.contains_key(sym) { continue; }
                 if self.cooldowns.get(&format!("B:{sym}")).copied().unwrap_or(0) > bar_close_ms { continue; }
