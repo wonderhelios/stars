@@ -4,6 +4,8 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  width: 100%;
 }
 
 /* Pure Bento Card (OLED Matte Carbon / Crisp Pure White) */
@@ -13,6 +15,7 @@
   padding: 26px 28px;
   box-shadow: var(--top-highlight), var(--shadow-card);
   border: 1px solid var(--border);
+  min-width: 0;
 }
 .ap-card.flush {
   padding: 0;
@@ -62,6 +65,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 24px;
+  min-width: 0;
 }
 .ap-hero-top {
   display: flex;
@@ -135,6 +139,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
 }
 .ap-chart-head {
   display: flex;
@@ -169,7 +174,7 @@
 }
 .ap-seg.full {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
 }
 .ap-seg button {
@@ -221,6 +226,8 @@
   flex-direction: column;
   justify-content: flex-start;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 .ap-bento-card .ap-action-row {
   margin-top: auto;
@@ -232,7 +239,7 @@
 
 .ap-tier-pills {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
 .ap-tier-pill {
@@ -257,6 +264,7 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
 }
 .ap-regime-pill {
   display: flex;
@@ -277,6 +285,7 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
+  min-width: 0;
 }
 .ap-kv .k { color: var(--ink-2); white-space: nowrap; flex-shrink: 0; }
 .ap-kv .v {
@@ -285,6 +294,9 @@
   color: var(--ink);
   text-align: right;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ap-sleeve-list {
@@ -292,6 +304,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-width: 0;
 }
 .ap-sleeve-list > .ap-sleeve-row {
   flex: 1;
@@ -304,12 +317,14 @@
   padding: 7px 11px;
   border-radius: 10px;
   background: var(--surface-2);
+  min-width: 0;
 }
 .ap-sleeve-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 .ap-sleeve-name { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; }
 .ap-sleeve-meta {
@@ -320,6 +335,7 @@
   font-size: 11px;
   color: var(--ink-2);
   font-family: var(--font-mono);
+  min-width: 0;
 }
 .ap-sleeve-meta > span {
   white-space: nowrap;
@@ -836,9 +852,9 @@
 
 /* Responsive */
 @media (max-width: 1060px) {
-  .ap-hero-grid { grid-template-columns: 1fr; }
-  .ap-bento-3 { grid-template-columns: 1fr; }
-  .ap-settings-grid { grid-template-columns: 1fr; }
+  .ap-hero-grid { grid-template-columns: minmax(0, 1fr); }
+  .ap-bento-3 { grid-template-columns: minmax(0, 1fr); }
+  .ap-settings-grid { grid-template-columns: minmax(0, 1fr); }
   .ap-sticky { position: static; }
   .ap-market-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ap-funnel-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -847,24 +863,33 @@
   .ap-hero-num { font-size: 36px; }
   .ap-pos-head { display: none; }
   .ap-pos-row {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px 12px;
     padding: 16px 18px;
   }
   .ap-oco-cell { grid-column: 1 / -1; }
   .ap-market-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tier-grid { grid-template-columns: 1fr; }
+  .tier-grid { grid-template-columns: minmax(0, 1fr); }
   .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .check-grid { grid-template-columns: 1fr; }
+  .check-grid { grid-template-columns: minmax(0, 1fr); }
   .feed-item { grid-template-columns: 88px 66px minmax(0, 1fr); padding: 11px 16px; }
 }
 @media (max-width: 520px) {
+  .ap-card { padding: 18px 16px; }
+  .ap-hero-card, .ap-chart-card { padding: 20px 16px; }
+  .ap-bento-card { padding: 16px; }
   .ap-chart-head { flex-wrap: wrap; align-items: center; gap: 8px; }
   .ap-chart-val { font-size: 24px; }
   .ap-seg { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .ap-seg button { padding: 4px 9px; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+  .ap-seg.full { overflow-x: visible; }
+  .ap-seg.full button { min-width: 0; flex-shrink: 1; padding: 6px 8px; font-size: 12px; }
+  .ap-kv { font-size: 12.5px; gap: 6px; }
+  .ap-sleeve-meta { align-items: flex-start; }
+  .ap-sleeve-meta > span { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.38; }
+  .ap-bento-card .ap-action-row .pm-btn.sm { padding: 7px 11px; font-size: 12px; }
   .ap-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ap-market-grid { grid-template-columns: 1fr; }
-  .form-grid { grid-template-columns: 1fr; }
+  .ap-market-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
   .ap-funnel-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
