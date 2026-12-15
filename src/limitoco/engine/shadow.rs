@@ -203,6 +203,18 @@ impl LimitOcoState {
                 continue;
             }
 
+            // 1d. V3.5 Sleeve B BTC-3h surge underwater evacuation (`B_V_EXIT`)
+            if pos.sleeve == "B" && pos.side == -1 && self.config.b_evac_triggered(btc_ctx.ret3h) {
+                let pnl_p = pos.qty * (pos.entry_px - b.close);
+                let u_net = pos.partial_realized_pnl - pos.partial_exit_fee + pnl_p + pos.funding_usd - pos.fee_usd;
+                if u_net < 0.0 {
+                    let fee = pos.qty * b.close * self.config.time_exit_cost;
+                    let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, b.close, fee, pnl_p);
+                    self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, "B_V_EXIT");
+                    continue;
+                }
+            }
+
             self.positions.insert(sym, pos);
         }
 

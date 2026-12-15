@@ -1111,6 +1111,7 @@ mod tests {
             ema336: 58_000.0,
             bull_ok: false,
             short_ok: true,
+            ret3h: 0.0,
             ret6h: -0.005,
             ret24h: -0.02,
             crash_guard_active: false,
@@ -1315,6 +1316,7 @@ mod tests {
             ema336: 90_000.0,
             bull_ok: true,
             short_ok: false,
+            ret3h: 0.0,
             ret6h: 0.005,
             ret24h: 0.02,
             crash_guard_active: false,
@@ -1659,6 +1661,7 @@ mod tests {
             ema336: 90_000.0,
             bull_ok: true,
             short_ok: false,
+            ret3h: 0.0,
             ret6h: 0.005,
             ret24h: 0.02,
             crash_guard_active: false,
@@ -1783,6 +1786,7 @@ mod tests {
             ema336: 90_000.0,
             bull_ok: true,
             short_ok: false,
+            ret3h: 0.0,
             ret6h: 0.005,
             ret24h: 0.01,
             crash_guard_active: false,
@@ -1820,6 +1824,7 @@ mod tests {
             ema336: 95_000.0,
             bull_ok: false,
             short_ok: true,
+            ret3h: 0.0,
             ret6h: 0.005,
             ret24h: 0.0,
             crash_guard_active: false,
@@ -1933,6 +1938,7 @@ mod tests {
             ema336: 64_000.0,
             bull_ok: false,
             short_ok: true,
+            ret3h: 0.0,
             ret6h: -0.01,
             ret24h: -0.02,
             crash_guard_active: false,
@@ -2865,6 +2871,7 @@ mod tests {
             ema336: 90_000.0,
             bull_ok: true,
             short_ok: false,
+            ret3h: 0.0,
             ret6h: 0.005,
             ret24h: 0.01,
             crash_guard_active: false,
@@ -2896,6 +2903,7 @@ mod tests {
             ema336: 90_000.0,
             bull_ok: false,
             short_ok: true,
+            ret3h: 0.0,
             ret6h: -0.01,
             ret24h: -0.02,
             crash_guard_active: false,
@@ -2914,5 +2922,149 @@ mod tests {
         let mut cfg_off = cfg.clone();
         cfg_off.b_cb_mutex_pause = false;
         assert!(!cfg_off.b_paused_by_cb_mutex(true, true));
+    }
+
+    #[test]
+    fn v35_sleeve_b_btc3h_evac_shadow_and_live_compat() {
+        // 1. Legacy V3.4 JSON without `b_btc_3h_evac_pct` defaults seamlessly to 0.025 (+2.5%),
+        //    and `sanitize()` handles negative / overflow / disabled (0.0) cleanly.
+        let mut cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live","b_cb_mutex_pause":true}"#).unwrap();
+        cfg.sanitize();
+        assert!((cfg.b_btc_3h_evac_pct - 0.025).abs() < 1e-12);
+        assert!(cfg.b_evac_triggered(0.025));
+        assert!(cfg.b_evac_triggered(0.031));
+        assert!(!cfg.b_evac_triggered(0.0249));
+
+        let mut cfg_clamp = cfg.clone();
+        cfg_clamp.b_btc_3h_evac_pct = -0.05;
+        cfg_clamp.sanitize();
+        assert!((cfg_clamp.b_btc_3h_evac_pct - 0.025).abs() < 1e-12);
+        cfg_clamp.b_btc_3h_evac_pct = 0.50;
+        cfg_clamp.sanitize();
+        assert!((cfg_clamp.b_btc_3h_evac_pct - 0.20).abs() < 1e-12);
+        cfg_clamp.b_btc_3h_evac_pct = 0.0;
+        cfg_clamp.sanitize();
+        assert_eq!(cfg_clamp.b_btc_3h_evac_pct, 0.0);
+        assert!(!cfg_clamp.b_evac_triggered(0.10));
+
+        // 2. Build 360 bars where BTC surges +3.0% over the last 3 closed bars (idx-3 -> idx)
+        let t0 = 1_760_000_000_000i64;
+        let mut btc_px: Vec<f64> = (0..360).map(|_| 50_000.0).collect();
+        let last = btc_px.len() - 1;
+        btc_px[last - 3] = 50_000.0;
+        btc_px[last - 2] = 50_500.0;
+        btc_px[last - 1] = 51_000.0;
+        btc_px[last] = 51_500.0; // +3.0% 3h return
+        let btc_bars = make_bars(&btc_px, 0.002, 100_000_000.0, t0);
+        let btc_ind = compute_indicators(&btc_bars, &[], 0.35, 72);
+        let bar_ts = btc_bars[last].open_time_ms;
+        let bar_close_ms = bar_ts + HOUR_MS;
+        let reg = crate::limitoco::signals::build_btc_regime(&btc_bars, &btc_ind, last, bar_ts, &cfg);
+        assert!((reg.ret3h - 0.03).abs() < 1e-9);
+
+        // Helper to build a tracked short position
+        let make_short = |sleeve: &str, sym: &str, entry_ts: i64, entry_px: f64, sl_px: f64, tp_px: f64| OpenPosition {
+            sleeve: sleeve.into(),
+            symbol: sym.into(),
+            asset_class: "CRYPTO".into(),
+            side: -1,
+            entry_ts,
+            last_fund_ts: entry_ts,
+            entry_px,
+            mark_px: entry_px,
+            qty: 100.0,
+            orig_qty: 100.0,
+            notional: 100.0 * entry_px,
+            risk_usd: 100.0 * (sl_px - entry_px),
+            sl_px,
+            tp_px,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            tp1_qty: 0.0,
+            tp2_qty: 0.0,
+            sl_pct: (sl_px - entry_px) / entry_px,
+            tp_pct: (entry_px - tp_px) / entry_px,
+            max_hold_bars: 96,
+            max_hold_hours: 96,
+            hold_bars: 4,
+            hold_hours: 4,
+            fee_usd: 0.2,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "test".into(),
+            sl_order_id: Some(101),
+            tp_order_id: Some(102),
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
+            is_live: true,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
+        };
+
+        // 3 altcoin series:
+        // - B_REDUSDT (B short, entry 10.0, sl 11.0, tp 9.6): closes at 10.3 -> underwater (-30.2 < 0) -> MUST EVACUATE
+        // - B_WINUSDT (B short, entry 10.0, sl 11.0, tp 9.6): closes at 9.8  -> profitable (+19.8 > 0) -> MUST STAY OPEN
+        // - A_REDUSDT (A short, entry 10.0, sl 11.0, tp 8.8): closes at 10.3 -> Sleeve A -> MUST STAY OPEN
+        // - B_NEWUSDT (B short, entry_ts >= bar_close_ms): opened after bar closed -> MUST STAY OPEN
+        let mut bars_by_sym: HashMap<String, Vec<Bar1h>> = HashMap::new();
+        bars_by_sym.insert("BTCUSDT".into(), btc_bars.clone());
+        let mut px_red: Vec<f64> = (0..360).map(|_| 10.0).collect();
+        px_red[last] = 10.3;
+        bars_by_sym.insert("B_REDUSDT".into(), make_bars(&px_red, 0.005, 5_000_000.0, t0));
+        bars_by_sym.insert("A_REDUSDT".into(), make_bars(&px_red, 0.005, 5_000_000.0, t0));
+        bars_by_sym.insert("B_NEWUSDT".into(), make_bars(&px_red, 0.005, 5_000_000.0, t0));
+        let mut px_win: Vec<f64> = (0..360).map(|_| 10.0).collect();
+        px_win[last] = 9.8;
+        bars_by_sym.insert("B_WINUSDT".into(), make_bars(&px_win, 0.005, 5_000_000.0, t0));
+
+        // 3. Test live evaluator `evaluate_live_closed_bar_exits`
+        let mut live_st = LimitOcoState::new_with_config(cfg.clone(), bar_ts - 5 * HOUR_MS);
+        live_st.positions.insert("B_REDUSDT".into(), make_short("B", "B_REDUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 9.6));
+        live_st.positions.insert("B_WINUSDT".into(), make_short("B", "B_WINUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 9.6));
+        live_st.positions.insert("A_REDUSDT".into(), make_short("A", "A_REDUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 8.8));
+        live_st.positions.insert("B_NEWUSDT".into(), make_short("B", "B_NEWUSDT", bar_close_ms + 1_000, 10.0, 11.0, 9.6));
+
+        // Stale window (`allow_b_evac = false`) must NOT trigger B_V_EXIT
+        let stale_exits = live_st.evaluate_live_closed_bar_exits(bar_ts, &bars_by_sym, false);
+        assert!(stale_exits.is_empty(), "stale restart window must not fire B_V_EXIT");
+
+        // Fresh hourly close (`allow_b_evac = true`) must fire ONLY on underwater existing B short
+        let live_exits = live_st.evaluate_live_closed_bar_exits(bar_ts, &bars_by_sym, true);
+        assert_eq!(live_exits, vec![("B_REDUSDT".to_string(), "B_V_EXIT".to_string())]);
+
+        // 4. Test shadow closed-bar processor (`process_closed_bar_with_opts`) parity
+        let mut sh_cfg = cfg.clone();
+        sh_cfg.mode = "shadow".into();
+        let mut sh_st = LimitOcoState::new_with_config(sh_cfg, bar_ts - 5 * HOUR_MS);
+        sh_st.positions.insert("B_REDUSDT".into(), make_short("B", "B_REDUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 9.6));
+        sh_st.positions.insert("B_WINUSDT".into(), make_short("B", "B_WINUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 9.6));
+        sh_st.positions.insert("A_REDUSDT".into(), make_short("A", "A_REDUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 8.8));
+        let empty_f = HashMap::new();
+        let asset_cls: HashMap<String, String> = bars_by_sym.keys().map(|k| (k.clone(), "CRYPTO".into())).collect();
+        sh_st.process_closed_bar_with_opts(bar_ts, &bars_by_sym, &empty_f, &asset_cls, None, false);
+
+        assert!(!sh_st.positions.contains_key("B_REDUSDT"), "underwater B short must evacuate on BTC 3h +3%");
+        assert!(sh_st.positions.contains_key("B_WINUSDT"), "profitable B short must remain open");
+        assert!(sh_st.positions.contains_key("A_REDUSDT"), "Sleeve A short must remain open");
+        assert_eq!(sh_st.trades.len(), 1);
+        assert_eq!(sh_st.trades[0].symbol, "B_REDUSDT");
+        assert_eq!(sh_st.trades[0].reason, "B_V_EXIT");
+        assert!(sh_st.trades[0].net_pnl < 0.0, "evacuated underwater short must record negative net_pnl");
+
+        // 5. Below threshold (BTC 3h = +2.0% < 2.5%): underwater B short must stay open
+        let mut btc_calm_px = btc_px.clone();
+        btc_calm_px[last] = 51_000.0; // +2.0% < +2.5%
+        bars_by_sym.insert("BTCUSDT".into(), make_bars(&btc_calm_px, 0.002, 100_000_000.0, t0));
+        let mut sh_calm = LimitOcoState::new_with_config(cfg.clone(), bar_ts - 5 * HOUR_MS);
+        sh_calm.positions.insert("B_REDUSDT".into(), make_short("B", "B_REDUSDT", bar_ts - 4 * HOUR_MS, 10.0, 11.0, 9.6));
+        let calm_exits = sh_calm.evaluate_live_closed_bar_exits(bar_ts, &bars_by_sym, true);
+        assert!(calm_exits.is_empty(), "BTC 3h +2.0% below 2.5% threshold must not fire B_V_EXIT");
     }
 }

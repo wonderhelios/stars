@@ -171,6 +171,7 @@ fn d_cooldown() -> i64 { 72 }
 pub(super) fn d_daily_loss_r() -> f64 { 6.0 }
 fn d_btc_crash_guard_pct() -> f64 { 0.06 }
 fn d_b_btc_surge_guard_pct() -> f64 { 0.02 }
+fn d_b_btc_3h_evac_pct() -> f64 { 0.025 }
 fn d_a_vol_mult() -> f64 { 1.20 }
 fn d_a_long_vol_mult() -> f64 { 2.50 }
 fn d_b_rsi2_min() -> f64 { 87.5 }
@@ -341,6 +342,9 @@ pub struct LimitOcoConfig {
     /// 策略 B 防 BTC 6h 急拉逼空守卫阈值（V2.4 默认 0.02 即 +2.0%；设为 0 关闭）。
     #[serde(default = "d_b_btc_surge_guard_pct")]
     pub b_btc_surge_guard_pct: f64,
+    /// 策略 B 持仓浮亏遇 BTC 3h 急拉主动市价撤离阈值（V3.5 默认 0.025 即 +2.5%；设为 0 关闭）。
+    #[serde(default = "d_b_btc_3h_evac_pct")]
+    pub b_btc_3h_evac_pct: f64,
     /// 策略 A 空单突破量能倍数下限（V2.5 默认 1.20x）。
     #[serde(default = "d_a_vol_mult")]
     pub a_vol_mult: f64,
@@ -489,6 +493,7 @@ impl Default for LimitOcoConfig {
             daily_loss_limit_r: d_daily_loss_r(),
             btc_crash_guard_pct: d_btc_crash_guard_pct(),
             b_btc_surge_guard_pct: d_b_btc_surge_guard_pct(),
+            b_btc_3h_evac_pct: d_b_btc_3h_evac_pct(),
             a_vol_mult: d_a_vol_mult(),
             a_long_vol_mult: d_a_long_vol_mult(),
             b_cb_mutex_pause: true,
@@ -596,6 +601,11 @@ impl LimitOcoConfig {
     /// 策略 B/C 暴跌互斥门控（V3.4）：持仓含 C 或 BTC 处于暴跌守卫体制时暂停新开 B 单。
     pub fn b_paused_by_cb_mutex(&self, has_open_c: bool, btc_crash_guard_active: bool) -> bool {
         self.b_cb_mutex_pause && (has_open_c || btc_crash_guard_active)
+    }
+
+    /// 策略 B 持仓浮亏遇 BTC 3h 急拉主动撤离触发条件（V3.5，严格因果已收盘 BTC 3h 涨幅）。
+    pub fn b_evac_triggered(&self, btc_ret3h: f64) -> bool {
+        self.b_btc_3h_evac_pct > 0.0 && btc_ret3h.is_finite() && btc_ret3h >= self.b_btc_3h_evac_pct
     }
 
     /// V3.1 分策略单笔风险比例：A/B/C 未单独设置时回落到 `risk_per_trade`，D 独立。
@@ -814,6 +824,10 @@ impl LimitOcoConfig {
             self.b_btc_surge_guard_pct = d_b_btc_surge_guard_pct();
         }
         self.b_btc_surge_guard_pct = self.b_btc_surge_guard_pct.clamp(0.0, 0.30);
+        if !self.b_btc_3h_evac_pct.is_finite() || self.b_btc_3h_evac_pct < 0.0 {
+            self.b_btc_3h_evac_pct = d_b_btc_3h_evac_pct();
+        }
+        self.b_btc_3h_evac_pct = self.b_btc_3h_evac_pct.clamp(0.0, 0.20);
         if !self.a_vol_mult.is_finite() || self.a_vol_mult <= 0.0 {
             self.a_vol_mult = d_a_vol_mult();
         }

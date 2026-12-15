@@ -1,12 +1,12 @@
-//! Live Sleeve D closed-bar EMA trend-trailing and TIME-stop exits.
+//! Live closed-bar exits (Sleeve D EMA/TIME exits and V3.5 Sleeve B BTC-3h surge evacuations).
 
 use super::fills::{aggregate_closing_fills, select_closing_fills_for_qty, sync_position_funding, LIVE_TAKER_FEE};
 use crate::limitoco::binance::{make_client_oid, round_price, round_qty_floor, BinanceClient, RoundMode, SymbolFilter};
 use crate::limitoco::LimitOcoState;
 use std::collections::HashMap;
 
-/// Execute live Sleeve D closed-bar EMA trend exits (or TIME exits) returned by `evaluate_live_sleeve_d_exits`.
-pub(super) async fn execute_live_sleeve_d_exits(
+/// Execute live closed-bar exits returned by `evaluate_live_closed_bar_exits` (both long & short safe).
+pub(super) async fn execute_live_closed_bar_exits(
     state: &mut LimitOcoState,
     binance: &BinanceClient,
     exits: Vec<(String, String)>,
@@ -25,6 +25,9 @@ pub(super) async fn execute_live_sleeve_d_exits(
         if let Some(tp_id) = pos.tp_order_id {
             let _ = binance.cancel_order(&sym, tp_id).await;
         }
+        if let Some(tp2_id) = pos.tp2_order_id {
+            let _ = binance.cancel_order(&sym, tp2_id).await;
+        }
         let (_, qty_str) = round_qty_floor(pos.qty, &flt);
         let oid = make_client_oid("ex", &pos.sleeve, &sym, ts_ms);
         match binance.place_market_close(&sym, pos.side, &qty_str, &oid).await {
@@ -36,7 +39,7 @@ pub(super) async fn execute_live_sleeve_d_exits(
                 } else {
                     mark_prices.get(&sym).copied().unwrap_or(pos.mark_px)
                 };
-                let rem_pnl = pos.qty * (rem_px - pos.entry_px);
+                let rem_pnl = pos.qty * (pos.side as f64) * (rem_px - pos.entry_px);
                 let rem_fee = pos.qty * rem_px * LIVE_TAKER_FEE;
                 let (mut exit_px, mut exit_fee, mut pnl_gross) =
                     LimitOcoState::combine_exit_with_partial(&pos, rem_px, rem_fee, rem_pnl);
@@ -80,6 +83,7 @@ pub(super) async fn execute_live_sleeve_d_exits(
                 if !pos.tp1_filled {
                     pos.tp_order_id = None;
                 }
+                pos.tp2_order_id = None;
                 state.positions.insert(sym, pos);
             }
         }

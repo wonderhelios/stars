@@ -277,6 +277,11 @@ pub(crate) fn build_btc_regime(
     let ema336 = ind.ema336[idx];
     let bull_ok = price > ema168 && price > ema336;
     let short_ok = price < ema168;
+    let ret3h = if idx >= 3 && bars[idx - 3].close > 1e-12 {
+        price / bars[idx - 3].close - 1.0
+    } else {
+        0.0
+    };
     let ret6h = if idx >= 6 && bars[idx - 6].close > 1e-12 {
         price / bars[idx - 6].close - 1.0
     } else {
@@ -317,6 +322,7 @@ pub(crate) fn build_btc_regime(
         ema336,
         bull_ok,
         short_ok,
+        ret3h,
         ret6h,
         ret24h,
         crash_guard_active,

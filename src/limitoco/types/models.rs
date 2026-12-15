@@ -41,6 +41,8 @@ pub struct BtcRegime {
     pub bull_ok: bool,
     pub short_ok: bool,
     #[serde(default)]
+    pub ret3h: f64,
+    #[serde(default)]
     pub ret6h: f64,
     #[serde(default)]
     pub ret24h: f64,

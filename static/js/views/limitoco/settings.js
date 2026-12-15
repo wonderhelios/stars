@@ -72,6 +72,7 @@ export function renderSettingsView(ctx) {
             <div class="field"><label>B 日RSI2下限</label><input id="lo-f-brsi" type="number" step="0.5" min="50" max="99" value="${(cfg.b_rsi2_min ?? 87.5).toFixed(1)}" /></div>
             <div class="field"><label>B 反比仓位基准SL (%)</label><input id="lo-f-binvsl" type="number" step="0.5" min="0" max="30" value="${((cfg.b_inv_sl_ref ?? 0.09) * 100).toFixed(1)}" /></div>
             <div class="field"><label>B BTC6h急拉守卫 (%)</label><input id="lo-f-bsurge" type="number" step="0.5" min="0" max="30" value="${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(1)}" /></div>
+            <div class="field"><label>B BTC3h浮亏撤离 (%，0=关)</label><input id="lo-f-bevac" type="number" step="0.1" min="0" max="20" value="${((cfg.b_btc_3h_evac_pct ?? 0.025) * 100).toFixed(1)}" /></div>
             <div class="field"><label>B 6h-OI 暴增阈值 (%，0=关)</label><input id="lo-f-boichg" type="number" step="0.1" min="0" max="20" value="${((cfg.b_oi_surge_chg6_pct ?? 0.01) * 100).toFixed(1)}" /></div>
             <div class="field"><label>B OI 暴增缩仓倍数 (x)</label><input id="lo-f-boimult" type="number" step="0.05" min="0.1" max="1" value="${(cfg.b_oi_surge_risk_mult ?? 0.5).toFixed(2)}" /></div>
             <div class="field"><label>B 跑飞撤单 (%)</label><input id="lo-f-brun" type="number" step="5" min="10" max="100" value="${Math.round((cfg.b_pend_runaway_frac ?? 0.6) * 100)}" /></div>
@@ -245,6 +246,8 @@ export function renderSettingsView(ctx) {
     document.getElementById("lo-f-brsi").value = "87.5";
     document.getElementById("lo-f-binvsl").value = "9.0";
     document.getElementById("lo-f-bsurge").value = "2.0";
+    const bEvacEl = document.getElementById("lo-f-bevac");
+    if (bEvacEl) bEvacEl.value = "2.5";
     document.getElementById("lo-f-boichg").value = "1.0";
     document.getElementById("lo-f-boimult").value = "0.50";
     document.getElementById("lo-f-doiv").value = "0.12";
@@ -286,6 +289,8 @@ export function renderSettingsView(ctx) {
     const bInvSlRef = Number.isFinite(bInvSlRaw) ? Math.max(0, bInvSlRaw) / 100 : 0.09;
     const bSurgeRaw = Number(document.getElementById("lo-f-bsurge")?.value);
     const bSurgePct = Number.isFinite(bSurgeRaw) ? Math.max(0, bSurgeRaw) / 100 : 0.02;
+    const bEvacRaw = Number(document.getElementById("lo-f-bevac")?.value);
+    const bEvacPct = Number.isFinite(bEvacRaw) ? Math.max(0, bEvacRaw) / 100 : 0.025;
     const bOiChgRaw = Number(document.getElementById("lo-f-boichg")?.value);
     const bOiChgPct = Number.isFinite(bOiChgRaw) ? Math.max(0, bOiChgRaw) / 100 : 0.01;
     const bOiMultRaw = Number(document.getElementById("lo-f-boimult")?.value);
@@ -321,6 +326,7 @@ export function renderSettingsView(ctx) {
       b_oi_surge_chg6_pct: bOiChgPct,
       b_oi_surge_risk_mult: bOiMult,
       b_btc_surge_guard_pct: bSurgePct,
+      b_btc_3h_evac_pct: bEvacPct,
       b_pend_runaway_frac: (Number(document.getElementById("lo-f-brun")?.value) || 60) / 100,
       max_total_positions: parseInt(document.getElementById("lo-f-maxpos")?.value || "5", 10),
       sleeve_b_max_pos: bMax,

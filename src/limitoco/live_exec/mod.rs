@@ -5,7 +5,7 @@ mod fills;
 mod reconcile;
 mod submit;
 
-use exits::execute_live_sleeve_d_exits;
+use exits::execute_live_closed_bar_exits;
 use reconcile::reconcile_live;
 use submit::submit_live_signals;
 
@@ -178,14 +178,16 @@ pub(in crate::limitoco) async fn step_live_hourly(
 
     const LIVE_SIGNAL_WINDOW_MS: i64 = 10 * 60_000;
     let is_new_bar = latest_closed_bar_ts > state.last_bar_ms;
-    if is_new_bar {
-        let d_exits = state.evaluate_live_sleeve_d_exits(latest_closed_bar_ts, bars_by_sym);
-        if !d_exits.is_empty() {
-            execute_live_sleeve_d_exits(state, &binance, d_exits, filters, mark_prices, now).await;
-        }
-    }
     let age_since_close = now - (latest_closed_bar_ts + HOUR_MS);
     let was_cold = state.last_bar_ms == 0;
+    if is_new_bar {
+        let allow_b_evac = !was_cold && age_since_close <= LIVE_SIGNAL_WINDOW_MS;
+        let closed_exits =
+            state.evaluate_live_closed_bar_exits(latest_closed_bar_ts, bars_by_sym, allow_b_evac);
+        if !closed_exits.is_empty() {
+            execute_live_closed_bar_exits(state, &binance, closed_exits, filters, mark_prices, now).await;
+        }
+    }
     let allow_new = state.config.running && is_new_bar && age_since_close <= LIVE_SIGNAL_WINDOW_MS;
 
     let signals = state.scan_closed_bar_signals(

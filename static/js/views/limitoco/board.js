@@ -193,7 +193,7 @@ export function renderBoardView(ctx) {
 
         <div class="ap-bento-card" style="gap:10px">
           <div class="ap-hero-top">
-            <span class="ap-eyebrow">四策略引擎 V3.4</span>
+            <span class="ap-eyebrow">四策略引擎 V3.5</span>
             <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
               ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
             </button>
@@ -215,7 +215,7 @@ export function renderBoardView(ctx) {
                 <span class="pill blue">${slvB.open || 0}/${slvB.max || 2} 仓</span>
               </div>
               <div class="ap-sleeve-meta">
-                <span>4.5ATR/0.4R · 6h守卫${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(0)}%${cfg.b_cb_mutex_pause !== false ? " · CB互斥" : ""}${(cfg.b_oi_surge_chg6_pct ?? 0.01) > 0 ? ` · OI>${((cfg.b_oi_surge_chg6_pct ?? 0.01) * 100).toFixed(1)}%→${Number(cfg.b_oi_surge_risk_mult ?? 0.5).toFixed(1)}x` : ""} · ${slvB.trades || 0} 笔</span>
+                <span>4.5ATR/0.4R · 6h守卫${((cfg.b_btc_surge_guard_pct ?? 0.02) * 100).toFixed(0)}%${(cfg.b_btc_3h_evac_pct ?? 0.025) > 0 ? ` · 3h撤离${((cfg.b_btc_3h_evac_pct ?? 0.025) * 100).toFixed(1)}%` : ""}${cfg.b_cb_mutex_pause !== false ? " · CB互斥" : ""}${(cfg.b_oi_surge_chg6_pct ?? 0.01) > 0 ? ` · OI>${((cfg.b_oi_surge_chg6_pct ?? 0.01) * 100).toFixed(1)}%→${Number(cfg.b_oi_surge_risk_mult ?? 0.5).toFixed(1)}x` : ""} · ${slvB.trades || 0} 笔</span>
                 <b class="${signCls(slvB.sum_r)}">${slvB.sum_r >= 0 ? "+" : ""}${fmtNum(slvB.sum_r || 0, 2)}R</b>
               </div>
             </div>

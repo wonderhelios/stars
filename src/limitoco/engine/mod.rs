@@ -443,37 +443,83 @@ impl LimitOcoState {
     }
 
 
-    /// 供实盘模式在每个整点收盘时评估策略 D 的 EMA 趋势追踪离场与超时平仓。
-    /// 返回需要立即市价平仓的 `(symbol, reason)` 列表（如 `("AXSUSDT", "EMA18")` 或 `("AXSUSDT", "TIME")`）。
-    pub(in crate::limitoco) fn evaluate_live_sleeve_d_exits(
+    /// 供实盘模式在每个整点收盘时评估闭盘离场信号：
+    /// 1) 策略 D 的 EMA 趋势追踪离场与超时平仓 (`EMA18` / `TIME`)；
+    /// 2) V3.5 策略 B 持仓浮亏遇 BTC 3h 急拉主动撤离 (`B_V_EXIT`)，仅在整点收盘窗口内 (`allow_b_evac`) 触发，防冷启动陈旧平仓。
+    /// 返回需要立即市价平仓的 `(symbol, reason)` 列表。
+    pub(in crate::limitoco) fn evaluate_live_closed_bar_exits(
         &mut self,
         bar_ts: i64,
         bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+        allow_b_evac: bool,
     ) -> Vec<(String, String)> {
         let bar_close_ms = bar_ts + HOUR_MS;
-        let mut exits = Vec::new();
-        for (sym, pos) in self.positions.iter_mut() {
-            if !pos.is_ema_trailing() {
-                continue;
-            }
-            let elapsed_h = ((bar_close_ms - pos.entry_ts) / HOUR_MS).max(0) as usize;
-            pos.hold_bars = (pos.hold_bars + 1).max(elapsed_h);
-            pos.hold_hours = elapsed_h as i64;
+        let btc_ret3h = bars_by_sym
+            .get("BTCUSDT")
+            .and_then(|bars| {
+                let idx = bars.iter().rposition(|b| b.open_time_ms == bar_ts)?;
+                if idx >= 3 && bars[idx - 3].close > 1e-12 {
+                    Some(bars[idx].close / bars[idx - 3].close - 1.0)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0);
+        let b_evac_active = allow_b_evac && self.config.b_evac_triggered(btc_ret3h);
 
-            if let Some(bars) = bars_by_sym.get(sym) {
-                if let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) {
-                    let closes: Vec<f64> = bars[..=idx].iter().map(|x| x.close).collect();
-                    let ema_val = ema_vec(&closes, pos.ema_exit_period)[idx];
-                    pos.ema_exit_px = ema_val;
-                    if pos.hold_bars >= pos.ema_min_hold && bars[idx].close < ema_val {
-                        exits.push((sym.clone(), format!("EMA{}", pos.ema_exit_period)));
-                        continue;
+        let mut exits = Vec::new();
+        let mut evac_logs: Vec<(String, f64)> = Vec::new();
+        for (sym, pos) in self.positions.iter_mut() {
+            if pos.is_ema_trailing() {
+                let elapsed_h = ((bar_close_ms - pos.entry_ts) / HOUR_MS).max(0) as usize;
+                pos.hold_bars = (pos.hold_bars + 1).max(elapsed_h);
+                pos.hold_hours = elapsed_h as i64;
+
+                if let Some(bars) = bars_by_sym.get(sym) {
+                    if let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) {
+                        let closes: Vec<f64> = bars[..=idx].iter().map(|x| x.close).collect();
+                        let ema_val = ema_vec(&closes, pos.ema_exit_period)[idx];
+                        pos.ema_exit_px = ema_val;
+                        if pos.hold_bars >= pos.ema_min_hold && bars[idx].close < ema_val {
+                            exits.push((sym.clone(), format!("EMA{}", pos.ema_exit_period)));
+                            continue;
+                        }
+                    }
+                }
+                if pos.hold_bars >= pos.max_hold_bars {
+                    exits.push((sym.clone(), "TIME".into()));
+                }
+            } else if b_evac_active && pos.sleeve == "B" && pos.side == -1 && pos.entry_ts < bar_close_ms {
+                if let Some(bars) = bars_by_sym.get(sym) {
+                    if let Some(idx) = bars.iter().rposition(|b| b.open_time_ms == bar_ts) {
+                        let cl = bars[idx].close;
+                        let u_net = pos.partial_realized_pnl - pos.partial_exit_fee
+                            + pos.qty * (pos.entry_px - cl)
+                            + pos.funding_usd
+                            - pos.fee_usd;
+                        if u_net < 0.0 {
+                            let u_r = u_net / pos.risk_usd.max(1e-9);
+                            exits.push((sym.clone(), "B_V_EXIT".into()));
+                            evac_logs.push((sym.clone(), u_r));
+                        }
                     }
                 }
             }
-            if pos.hold_bars >= pos.max_hold_bars {
-                exits.push((sym.clone(), "TIME".into()));
-            }
+        }
+        for (sym, u_r) in evac_logs {
+            self.log_event(
+                bar_close_ms,
+                "WARN",
+                &sym,
+                "B",
+                format!(
+                    "[B] {} 触发 V3.5 BTC3h急拉浮亏撤离 (BTC3h {:+.2}% ≥ {:.1}% · 浮亏 {:+.2}R)，发起市价平仓",
+                    sym,
+                    btc_ret3h * 100.0,
+                    self.config.b_btc_3h_evac_pct * 100.0,
+                    u_r
+                ),
+            );
         }
         exits
     }
