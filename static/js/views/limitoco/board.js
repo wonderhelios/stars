@@ -1,6 +1,6 @@
 import {
+  buildPnlCurve,
   esc,
-  filterRange,
   fmtBj,
   fmtNum,
   fmtPct,
@@ -46,6 +46,8 @@ export function renderBoardView(ctx) {
     : fmtUsd(oneR, 0);
   const tierShort = TIER_SHORT;
   const dOneR = eqBase * (Number(cfg.d_risk_per_trade) || 0.005);
+  const startCap = Number(d.capital) || 10000;
+  const curve = buildPnlCurve(d.history, startCap, d.pnl, d.pnl_pct, ctx.range);
 
   root.innerHTML = `
     ${d.last_error ? `<div class="pm-banner neg"><span>${esc(d.last_error)}</span><button type="button" class="pm-btn sm" id="bn-retry">重试扫描</button></div>` : ""}
@@ -92,13 +94,13 @@ export function renderBoardView(ctx) {
         <div class="ap-chart-card">
           <div class="ap-chart-head">
             <div>
-              <div class="ap-eyebrow">${isLive ? "纯策略收益曲线" : "收益曲线"}</div>
-              <div class="ap-chart-val ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)}</div>
+              <div class="ap-eyebrow">${isLive ? "纯策略收益" : "收益曲线"} · ${esc(curve.rangeLabel)}</div>
+              <div class="ap-chart-val ${signCls(curve.pnl)}">${fmtSignedUsd(curve.pnl)}<span class="ap-chart-pct">(${fmtPct(curve.pct, 2, true)})</span></div>
             </div>
             <div class="ap-seg" id="lo-range">
-              <button type="button" data-r="24h" class="${ctx.range === "24h" ? "active" : ""}">1D</button>
-              <button type="button" data-r="7d" class="${ctx.range === "7d" ? "active" : ""}">1W</button>
-              <button type="button" data-r="30d" class="${ctx.range === "30d" ? "active" : ""}">1M</button>
+              <button type="button" data-r="24h" class="${ctx.range === "24h" ? "active" : ""}">24H</button>
+              <button type="button" data-r="7d" class="${ctx.range === "7d" ? "active" : ""}">7D</button>
+              <button type="button" data-r="30d" class="${ctx.range === "30d" ? "active" : ""}">30D</button>
               <button type="button" data-r="all" class="${ctx.range === "all" ? "active" : ""}">ALL</button>
             </div>
           </div>
@@ -317,12 +319,10 @@ export function renderBoardView(ctx) {
     });
   });
 
-  const startCap = Number(d.capital) || 10000;
-  const pts = (d.history || []).map(([ts, eq]) => ({ ts, val: Number(eq) - startCap }));
-  renderLineChart(document.getElementById("lo-chart"), filterRange(pts, ctx.range), {
+  renderLineChart(document.getElementById("lo-chart"), curve.points, {
     zeroLine: 0,
     formatY: (v) => fmtSignedUsd(v, 0),
-    formatTip: (v) => `盈亏 ${fmtSignedUsd(v)}`,
+    formatTip: (v) => `${curve.rangeLabel}盈亏 ${fmtSignedUsd(v)}`,
   });
 }
 

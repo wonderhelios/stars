@@ -100,6 +100,75 @@ export function filterRange(points, range) {
   return out.length >= 2 ? out : points.slice(-Math.min(points.length, 24));
 }
 
+/**
+ * 构建滚动脉冲归零收益曲线（币圈标准 24H / 7D / 30D / ALL）：
+ * - "all"：相对初始本金的累计收益曲线；
+ * - 滚动窗口（24h/7d/30d）：以窗口边界（lastTs - span）处最近快照为 $0 基准归零，
+ *   同步返回该区间的真实盈亏额与收益率；若账户运行时间短于所选窗口，则自然回落至初始本金基准。
+ */
+export function buildPnlCurve(history, startCap, totalPnl, totalPnlPct, range) {
+  const cap = Number(startCap) || 10000;
+  const raw = (Array.isArray(history) ? history : [])
+    .map(([ts, eq]) => ({ ts: Number(ts), eq: Number(eq) }))
+    .filter((p) => Number.isFinite(p.ts) && Number.isFinite(p.eq));
+  const labelMap = { "24h": "近24h", "7d": "近7d", "30d": "近30d", all: "累计" };
+  const spanMap = { "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 };
+  const span = spanMap[range];
+  const rangeLabel = labelMap[range] || "累计";
+
+  const fallbackAll = () => {
+    const pnl = Number.isFinite(Number(totalPnl))
+      ? Number(totalPnl)
+      : raw.length
+        ? raw[raw.length - 1].eq - cap
+        : 0;
+    const pct = Number.isFinite(Number(totalPnlPct))
+      ? Number(totalPnlPct)
+      : cap > 0
+        ? (pnl / cap) * 100
+        : 0;
+    return {
+      points: raw.map((p) => ({ ts: p.ts, val: p.eq - cap })),
+      pnl,
+      pct,
+      rangeLabel: span && raw.length ? `${rangeLabel}(全量)` : rangeLabel,
+      rebased: false,
+    };
+  };
+
+  if (!raw.length || !span) {
+    return fallbackAll();
+  }
+
+  const last = raw[raw.length - 1];
+  const cut = last.ts - span;
+  if (raw[0].ts > cut) {
+    return fallbackAll();
+  }
+
+  let basePt = raw[0];
+  let firstAfterIdx = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i].ts <= cut) {
+      basePt = raw[i];
+      firstAfterIdx = i + 1;
+    } else {
+      break;
+    }
+  }
+  const baseEq = basePt.eq;
+  const points = [{ ts: basePt.ts < cut ? cut : basePt.ts, val: 0 }];
+  for (let i = firstAfterIdx; i < raw.length; i++) {
+    points.push({ ts: raw[i].ts, val: raw[i].eq - baseEq });
+  }
+  if (points.length < 2) {
+    points.push({ ts: last.ts, val: last.eq - baseEq });
+  }
+  const pnl = last.eq - baseEq;
+  const pct = baseEq > 0 ? (pnl / baseEq) * 100 : 0;
+  return { points, pnl, pct, rangeLabel, rebased: true };
+}
+
 export function shortAddr(addr) {
   if (!addr || addr.length < 12) return addr || "—";
   return `${addr.slice(0, 6)}…${addr.slice(-4)}`;

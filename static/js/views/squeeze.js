@@ -1,7 +1,7 @@
 import { apiGet, apiPost, showToast } from "../core/api.js";
 import {
+  buildPnlCurve,
   esc,
-  filterRange,
   fmtBj,
   fmtNum,
   fmtPct,
@@ -385,6 +385,7 @@ export function createSqueezeView() {
         ? Number(d.equity) || Number(d.capital) || 10000
         : Number(d.capital) || 10000;
     const oneR = eqBase * (Number(cfg.risk_per_trade) || 0.005);
+    const sqCurve = buildPnlCurve(d.history, Number(d.capital) || 10000, d.pnl, d.pnl_pct, range);
 
     root.innerHTML = `
       ${d.last_error ? `<div class="pm-banner neg"><span>${esc(d.last_error)}</span><button type="button" class="pm-btn sm" id="sq-bn-retry">重试扫描</button></div>` : ""}
@@ -431,13 +432,13 @@ export function createSqueezeView() {
           <div class="ap-chart-card">
             <div class="ap-chart-head">
               <div>
-                <div class="ap-eyebrow">${isLive ? "纯策略收益曲线" : "影子收益曲线"}</div>
-                <div class="ap-chart-val ${signCls(d.pnl)}">${fmtSignedUsd(d.pnl)}</div>
+                <div class="ap-eyebrow">${isLive ? "纯策略收益" : "影子收益"} · ${esc(sqCurve.rangeLabel)}</div>
+                <div class="ap-chart-val ${signCls(sqCurve.pnl)}">${fmtSignedUsd(sqCurve.pnl)}<span class="ap-chart-pct">(${fmtPct(sqCurve.pct, 2, true)})</span></div>
               </div>
               <div class="ap-seg" id="sq-range">
-                <button type="button" data-r="24h" class="${range === "24h" ? "active" : ""}">1D</button>
-                <button type="button" data-r="7d" class="${range === "7d" ? "active" : ""}">1W</button>
-                <button type="button" data-r="30d" class="${range === "30d" ? "active" : ""}">1M</button>
+                <button type="button" data-r="24h" class="${range === "24h" ? "active" : ""}">24H</button>
+                <button type="button" data-r="7d" class="${range === "7d" ? "active" : ""}">7D</button>
+                <button type="button" data-r="30d" class="${range === "30d" ? "active" : ""}">30D</button>
                 <button type="button" data-r="all" class="${range === "all" ? "active" : ""}">ALL</button>
               </div>
             </div>
@@ -607,12 +608,10 @@ export function createSqueezeView() {
       });
     });
 
-    const startCap = Number(d.capital) || 10000;
-    const pts = (d.history || []).map(([ts, eq]) => ({ ts, val: Number(eq) - startCap }));
-    renderLineChart(document.getElementById("sq-chart"), filterRange(pts, range), {
+    renderLineChart(document.getElementById("sq-chart"), sqCurve.points, {
       zeroLine: 0,
       formatY: (v) => fmtSignedUsd(v, 0),
-      formatTip: (v) => `${isLive ? "纯策略盈亏" : "影子盈亏"} ${fmtSignedUsd(v)}`,
+      formatTip: (v) => `${sqCurve.rangeLabel}盈亏 ${fmtSignedUsd(v)}`,
     });
   }
 
