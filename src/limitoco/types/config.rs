@@ -159,7 +159,8 @@ fn d_d_vol_mult() -> f64 { 2.0 }
 fn d_d_max_fr_bp() -> f64 { -0.75 }
 fn d_d_sl_atr() -> f64 { 3.0 }
 fn d_d_min_sl() -> f64 { 0.01 }
-fn d_d_max_sl() -> f64 { 0.22 }
+pub(super) fn d_d_max_sl() -> f64 { 0.08 }
+fn d_d_btc_down_scale() -> f64 { 0.50 }
 fn d_d_ema_exit() -> usize { 18 }
 fn d_d_ema_min_hold() -> usize { 6 }
 fn d_d_max_hold() -> usize { 168 }
@@ -310,9 +311,12 @@ pub struct LimitOcoConfig {
     /// 策略 D 最小止损比例（默认 1%）。
     #[serde(default = "d_d_min_sl")]
     pub d_min_sl_pct: f64,
-    /// 策略 D 最大止损比例（默认 22%）。
+    /// 策略 D 最大止损比例（V3.6 默认 8%，屏蔽高 ATR 暴走扫损标的）。
     #[serde(default = "d_d_max_sl")]
     pub d_max_sl_pct: f64,
+    /// 策略 D 在 BTC 宏观空头体制（EMA168 < EMA336）下的单笔风险缩放倍数（V3.6 默认 0.50；0=空头停开，1.0=不缩仓）。
+    #[serde(default = "d_d_btc_down_scale")]
+    pub d_btc_down_scale: f64,
     /// 策略 D 移动离场均线周期（默认 EMA18，35m 回测与主策略组合夏普 3.19）。
     #[serde(default = "d_d_ema_exit")]
     pub d_ema_exit_period: usize,
@@ -482,6 +486,7 @@ impl Default for LimitOcoConfig {
             d_sl_atr: d_d_sl_atr(),
             d_min_sl_pct: d_d_min_sl(),
             d_max_sl_pct: d_d_max_sl(),
+            d_btc_down_scale: d_d_btc_down_scale(),
             d_ema_exit_period: d_d_ema_exit(),
             d_ema_min_hold: d_d_ema_min_hold(),
             d_max_hold_hours: d_d_max_hold(),
@@ -606,6 +611,21 @@ impl LimitOcoConfig {
     /// 策略 B 持仓浮亏遇 BTC 3h 急拉主动撤离触发条件（V3.5，严格因果已收盘 BTC 3h 涨幅）。
     pub fn b_evac_triggered(&self, btc_ret3h: f64) -> bool {
         self.b_btc_3h_evac_pct > 0.0 && btc_ret3h.is_finite() && btc_ret3h >= self.b_btc_3h_evac_pct
+    }
+
+    /// 策略 D 在当前 BTC 宏观体制下的风险缩放倍数（V3.6：`btc_ema168 < btc_ema336` 时按 `d_btc_down_scale` 缩放，否则 1.0）。
+    /// EMA 尚未就绪（<= 0 或非有限数）时保守返回 1.0，避免冷启动误触发。
+    pub fn d_regime_risk_scale(&self, btc_ema168: f64, btc_ema336: f64) -> f64 {
+        if btc_ema168.is_finite()
+            && btc_ema336.is_finite()
+            && btc_ema168 > 0.0
+            && btc_ema336 > 0.0
+            && btc_ema168 < btc_ema336
+        {
+            self.d_btc_down_scale
+        } else {
+            1.0
+        }
     }
 
     /// V3.1 分策略单笔风险比例：A/B/C 未单独设置时回落到 `risk_per_trade`，D 独立。
@@ -751,6 +771,10 @@ impl LimitOcoConfig {
             self.d_max_sl_pct = d_d_max_sl();
         }
         self.d_max_sl_pct = self.d_max_sl_pct.clamp(self.d_min_sl_pct + 0.02, 0.35);
+        if !self.d_btc_down_scale.is_finite() || self.d_btc_down_scale < 0.0 {
+            self.d_btc_down_scale = d_d_btc_down_scale();
+        }
+        self.d_btc_down_scale = self.d_btc_down_scale.clamp(0.0, 1.0);
         if !self.b_oi_surge_chg6_pct.is_finite() || self.b_oi_surge_chg6_pct < 0.0 {
             self.b_oi_surge_chg6_pct = d_b_oi_surge_chg6();
         }

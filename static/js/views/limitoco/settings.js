@@ -88,6 +88,8 @@ export function renderSettingsView(ctx) {
             <div class="field"><label>D Top-N 池</label><input id="lo-f-dtopn" type="number" step="10" min="50" max="200" value="${cfg.d_top_n_liquid ?? 150}" /></div>
             <div class="field"><label>D 费率上限 (bp)</label><input id="lo-f-dfund" type="number" step="0.25" min="-20" max="0" value="${(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}" /></div>
             <div class="field"><label>D 最小 OI/24h成交额比 (0=关)</label><input id="lo-f-doiv" type="number" step="0.01" min="0" max="1" value="${(cfg.d_min_oi_to_vol24 ?? 0.12).toFixed(2)}" /></div>
+            <div class="field"><label>D 最大止损 (%)</label><input id="lo-f-dmaxsl" type="number" step="1" min="3" max="35" value="${((cfg.d_max_sl_pct ?? 0.08) * 100).toFixed(1)}" /></div>
+            <div class="field"><label>D BTC空头缩仓倍数 (x，0=停开)</label><input id="lo-f-ddownscale" type="number" step="0.05" min="0" max="1" value="${(cfg.d_btc_down_scale ?? 0.5).toFixed(2)}" /></div>
             <div class="field"><label>D TP1 止盈目标 (R，0=关)</label><input id="lo-f-dtp1rr" type="number" step="0.1" min="0" max="5" value="${(cfg.d_tp1_rr ?? 1.4).toFixed(1)}" /></div>
             <div class="field"><label>D TP1 落袋比例 (%)</label><input id="lo-f-dtp1frac" type="number" step="5" min="10" max="70" value="${Math.round((cfg.d_tp1_frac ?? 0.3) * 100)}" /></div>
             <div class="field"><label>D 离场 EMA (h)</label><input id="lo-f-dema" type="number" step="1" min="6" max="48" value="${cfg.d_ema_exit_period ?? 18}" /></div>
@@ -297,6 +299,11 @@ export function renderSettingsView(ctx) {
     const bOiMult = Number.isFinite(bOiMultRaw) && bOiMultRaw > 0 ? Math.min(1, Math.max(0.1, bOiMultRaw)) : 0.5;
     const dOivRaw = Number(document.getElementById("lo-f-doiv")?.value);
     const dMinOiv = Number.isFinite(dOivRaw) ? Math.max(0, dOivRaw) : 0.12;
+    const dMaxSlRaw = Number(document.getElementById("lo-f-dmaxsl")?.value);
+    const dMaxSlPct = Number.isFinite(dMaxSlRaw) && dMaxSlRaw > 0 ? Math.min(0.35, Math.max(0.03, dMaxSlRaw / 100)) : 0.08;
+    const dDownScaleStr = document.getElementById("lo-f-ddownscale")?.value?.trim();
+    const dDownScaleRaw = dDownScaleStr === "" || dDownScaleStr == null ? NaN : Number(dDownScaleStr);
+    const dDownScale = Number.isFinite(dDownScaleRaw) ? Math.min(1, Math.max(0, dDownScaleRaw)) : 0.50;
     const dTp1RrRaw = Number(document.getElementById("lo-f-dtp1rr")?.value);
     const dTp1Rr = Number.isFinite(dTp1RrRaw) ? Math.max(0, dTp1RrRaw) : 1.4;
     const dTp1FracRaw = Number(document.getElementById("lo-f-dtp1frac")?.value);
@@ -341,6 +348,8 @@ export function renderSettingsView(ctx) {
       d_top_n_liquid: parseInt(document.getElementById("lo-f-dtopn")?.value || "150", 10),
       d_max_funding_bp: Number(document.getElementById("lo-f-dfund")?.value ?? -0.75),
       d_min_oi_to_vol24: dMinOiv,
+      d_max_sl_pct: dMaxSlPct,
+      d_btc_down_scale: dDownScale,
       d_tp1_rr: dTp1Rr,
       d_tp1_frac: dTp1Frac,
       a_sniper_enabled: !!document.getElementById("lo-f-asniper")?.checked,

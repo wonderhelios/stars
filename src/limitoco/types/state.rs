@@ -1,7 +1,7 @@
 //! `LimitOcoState` ledger initialization, pure-strategy curve reconstruction, persistence, and legacy migration.
 
 use super::config::{
-    d_daily_loss_r, d_margin_mode, d_mode, tier_presets, LimitOcoConfig, RiskTierPreset,
+    d_d_max_sl, d_daily_loss_r, d_margin_mode, d_mode, tier_presets, LimitOcoConfig, RiskTierPreset,
 };
 use super::models::{
     BtcRegime, ClosedTrade, OpenPosition, PendingOrder, ShadowEvent, SignalFunnel, SleeveStat,
@@ -303,6 +303,17 @@ impl LimitOcoState {
                 // One-time migration from v2.0 (-3R default) to v2.1 (-6R calibrated default)
                 if st.version.starts_with("v2.0-") && (st.config.daily_loss_limit_r - 3.0).abs() < 1e-9 {
                     st.config.daily_loss_limit_r = d_daily_loss_r();
+                }
+                // One-time migration from pre-v3.6 (d_max_sl_pct legacy default 22%) to v3.6 (8%)
+                let is_pre_v36 = st.version.starts_with("v2.")
+                    || st.version.starts_with("v3.0-")
+                    || st.version.starts_with("v3.1-")
+                    || st.version.starts_with("v3.2-")
+                    || st.version.starts_with("v3.3-")
+                    || st.version.starts_with("v3.4-")
+                    || st.version.starts_with("v3.5-");
+                if is_pre_v36 && (st.config.d_max_sl_pct - 0.22).abs() < 1e-9 {
+                    st.config.d_max_sl_pct = d_d_max_sl();
                 }
                 st.config.sanitize();
                 st.mode = st.config.mode.clone();

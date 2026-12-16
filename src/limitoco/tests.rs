@@ -3067,4 +3067,163 @@ mod tests {
         let calm_exits = sh_calm.evaluate_live_closed_bar_exits(bar_ts, &bars_by_sym, true);
         assert!(calm_exits.is_empty(), "BTC 3h +2.0% below 2.5% threshold must not fire B_V_EXIT");
     }
+
+    #[test]
+    fn v36_sleeve_d_down05_sl08_scaling_filter_and_legacy_migration() {
+        // 1. Default & sanitize behavior for V3.6 fields (`d_max_sl_pct = 0.08`, `d_btc_down_scale = 0.50`)
+        let mut cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live"}"#).unwrap();
+        cfg.sanitize();
+        assert!((cfg.d_max_sl_pct - 0.08).abs() < 1e-12);
+        assert!((cfg.d_btc_down_scale - 0.50).abs() < 1e-12);
+        assert!((cfg.d_regime_risk_scale(46_000.0, 48_000.0) - 0.50).abs() < 1e-12);
+        assert!((cfg.d_regime_risk_scale(50_000.0, 48_000.0) - 1.00).abs() < 1e-12);
+        assert!((cfg.d_regime_risk_scale(0.0, 48_000.0) - 1.00).abs() < 1e-12);
+
+        let mut cfg_clamp = cfg.clone();
+        cfg_clamp.d_btc_down_scale = -0.20;
+        cfg_clamp.sanitize();
+        assert!((cfg_clamp.d_btc_down_scale - 0.50).abs() < 1e-12);
+        cfg_clamp.d_btc_down_scale = 1.80;
+        cfg_clamp.sanitize();
+        assert!((cfg_clamp.d_btc_down_scale - 1.00).abs() < 1e-12);
+        cfg_clamp.d_btc_down_scale = 0.0;
+        cfg_clamp.sanitize();
+        assert_eq!(cfg_clamp.d_btc_down_scale, 0.0);
+
+        // 2. Seamless live JSON state migration:
+        //    - Legacy V3.5 state with untouched `d_max_sl_pct = 0.22` migrates to 0.08 & `d_btc_down_scale = 0.50`
+        //    - Custom pre-V3.6 `d_max_sl_pct = 0.15` is preserved
+        //    - Post-V3.6 user-chosen `d_max_sl_pct = 0.22` is NOT overwritten on reload
+        let tmp_dir = std::env::temp_dir().join(format!("stars_v36_mig_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_v35 = tmp_dir.join("v35_default.json");
+        let p_custom = tmp_dir.join("v35_custom.json");
+        let p_v36 = tmp_dir.join("v36_override.json");
+
+        let mut st_v35 = LimitOcoState::default();
+        st_v35.version = "v3.5-rust-abcd-al25-cbmutex-bevac".into();
+        st_v35.config.d_max_sl_pct = 0.22;
+        let mut raw_v35 = serde_json::to_value(&st_v35).unwrap();
+        raw_v35["config"].as_object_mut().unwrap().remove("d_btc_down_scale");
+        std::fs::write(&p_v35, serde_json::to_vec(&raw_v35).unwrap()).unwrap();
+        let loaded_v35 = LimitOcoState::load(&p_v35);
+        assert_eq!(loaded_v35.version, crate::limitoco::ENGINE_VERSION);
+        assert!((loaded_v35.config.d_max_sl_pct - 0.08).abs() < 1e-12);
+        assert!((loaded_v35.config.d_btc_down_scale - 0.50).abs() < 1e-12);
+
+        let mut st_custom = st_v35.clone();
+        st_custom.config.d_max_sl_pct = 0.15;
+        st_custom.save(&p_custom).unwrap();
+        let loaded_custom = LimitOcoState::load(&p_custom);
+        assert!((loaded_custom.config.d_max_sl_pct - 0.15).abs() < 1e-12);
+
+        let mut st_v36 = LimitOcoState::default();
+        st_v36.config.d_max_sl_pct = 0.22;
+        st_v36.save(&p_v36).unwrap();
+        let loaded_v36 = LimitOcoState::load(&p_v36);
+        assert!((loaded_v36.config.d_max_sl_pct - 0.22).abs() < 1e-12);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 3. `detect_sleeve_d` rejects high-volatility SL > 8% (e.g. ~12% like live WOOUSDT)
+        //    and accepts normal volatility SL <= 8%
+        let t0 = 1_760_000_000_000i64;
+        let mut alt_px: Vec<f64> = (0..361).map(|i| 10.0 + (i as f64) * 0.005).collect();
+        // Flat ceiling over prev 168 bars then fresh 7d breakout on bar 360
+        for p in &mut alt_px[192..360] {
+            *p = 11.0;
+        }
+        alt_px[360] = 11.4;
+        let mut bars_hi_vol = make_bars(&alt_px, 0.020, 5_000_000.0, t0); // range=4% -> 3*ATR ~ 12% > 8%
+        bars_hi_vol[360].quote_volume = 15_000_000.0; // 3x vol surge
+        let mut bars_ok_vol = make_bars(&alt_px, 0.006, 5_000_000.0, t0); // range=1.2% -> 3*ATR ~ 3.6% <= 8%
+        bars_ok_vol[360].quote_volume = 15_000_000.0;
+        let break_close = bars_ok_vol[360].open_time_ms + HOUR_MS;
+        let fev_8h = vec![
+            (break_close - 16 * HOUR_MS, -0.0002),
+            (break_close - 8 * HOUR_MS, -0.0002),
+            (break_close, -0.0002),
+        ];
+
+        let d_cfg = LimitOcoConfig::default();
+        let ind_hi = compute_indicators(&bars_hi_vol, &fev_8h, d_cfg.split_jump_pct, d_cfg.split_block_hours);
+        let (sig_hi, tag_hi) = detect_sleeve_d("WOOUSDT", "crypto", &bars_hi_vol, &ind_hi, &fev_8h, 360, &d_cfg);
+        assert!(sig_hi.is_none(), "high-vol >8% SL must be rejected by V3.6 d_max_sl_pct=0.08");
+        assert_eq!(tag_hi, "d_sl_rejected");
+
+        let ind_ok = compute_indicators(&bars_ok_vol, &fev_8h, d_cfg.split_jump_pct, d_cfg.split_block_hours);
+        let (sig_ok, tag_ok) = detect_sleeve_d("CFXUSDT", "crypto", &bars_ok_vol, &ind_ok, &fev_8h, 360, &d_cfg);
+        assert!(sig_ok.is_some(), "normal <=8% SL must pass: tag={tag_ok}");
+
+        // 4. Shadow & Live signal collection scale Sleeve D risk by 0.5x in BTC bear trend (EMA168 < EMA336),
+        //    keep 1.0x in BTC bull trend (EMA168 > EMA336), and skip completely when `d_btc_down_scale == 0.0`.
+        let btc_bear_px: Vec<f64> = (0..361).map(|i| 60_000.0 - (i as f64) * 50.0).collect();
+        let btc_bull_px: Vec<f64> = (0..361).map(|i| 40_000.0 + (i as f64) * 50.0).collect();
+        let bar_ts = bars_ok_vol[360].open_time_ms;
+
+        let mut base_cfg = LimitOcoConfig::default();
+        base_cfg.mode = "shadow".into();
+        base_cfg.enabled_a = false;
+        base_cfg.enabled_b = false;
+        base_cfg.enabled_c = false;
+        base_cfg.enabled_d = true;
+        base_cfg.d_min_oi_to_vol24 = 0.0; // isolate V3.6 regime scale check
+        base_cfg.d_risk_per_trade = 0.008;
+
+        let mut fund_map = HashMap::new();
+        fund_map.insert("CFXUSDT".into(), fev_8h.clone());
+        let mut cls_map = HashMap::new();
+        cls_map.insert("BTCUSDT".into(), "crypto".into());
+        cls_map.insert("CFXUSDT".into(), "crypto".into());
+
+        // Bear regime -> 0.5x risk_usd in Shadow + 0.5x risk_mult in Live signal collector
+        let mut bars_bear = HashMap::new();
+        bars_bear.insert("BTCUSDT".into(), make_bars(&btc_bear_px, 0.002, 100_000_000.0, t0));
+        bars_bear.insert("CFXUSDT".into(), bars_ok_vol.clone());
+
+        let mut st_bear = LimitOcoState::new_with_config(base_cfg.clone(), bar_ts - HOUR_MS);
+        st_bear.process_closed_bar_with_opts(bar_ts, &bars_bear, &fund_map, &cls_map, None, true);
+        let pos_bear = st_bear.positions.get("CFXUSDT").expect("Sleeve D must enter at 0.5x in bear trend");
+        let expected_bear_risk = base_cfg.capital * base_cfg.d_risk_per_trade * 0.50;
+        assert!(
+            (pos_bear.risk_usd - expected_bear_risk).abs() < 0.5,
+            "expected bear scaled risk_usd≈{expected_bear_risk}, got {}",
+            pos_bear.risk_usd
+        );
+        assert!(pos_bear.reason.contains("BTC空头0.50x"), "reason={}", pos_bear.reason);
+
+        let mut st_bear_live = LimitOcoState::new_with_config(base_cfg.clone(), bar_ts - HOUR_MS);
+        let live_sigs_bear = st_bear_live.scan_closed_bar_signals(bar_ts, &bars_bear, &fund_map, &cls_map, true);
+        let d_sig_bear = live_sigs_bear.iter().find(|s| s.sleeve == "D").expect("live D signal in bear");
+        assert!((d_sig_bear.risk_mult - 0.50).abs() < 1e-12);
+
+        // Bear regime with `d_btc_down_scale = 0.0` -> D entry skipped in both Shadow & Live
+        let mut pause_cfg = base_cfg.clone();
+        pause_cfg.d_btc_down_scale = 0.0;
+        let mut st_pause = LimitOcoState::new_with_config(pause_cfg.clone(), bar_ts - HOUR_MS);
+        st_pause.process_closed_bar_with_opts(bar_ts, &bars_bear, &fund_map, &cls_map, None, true);
+        assert!(!st_pause.positions.contains_key("CFXUSDT"), "d_btc_down_scale=0 must pause D in bear");
+        let mut st_pause_live = LimitOcoState::new_with_config(pause_cfg, bar_ts - HOUR_MS);
+        assert!(st_pause_live.scan_closed_bar_signals(bar_ts, &bars_bear, &fund_map, &cls_map, true).is_empty());
+
+        // Bull regime -> full 1.0x risk_usd in Shadow + 1.0x risk_mult in Live
+        let mut bars_bull = HashMap::new();
+        bars_bull.insert("BTCUSDT".into(), make_bars(&btc_bull_px, 0.002, 100_000_000.0, t0));
+        bars_bull.insert("CFXUSDT".into(), bars_ok_vol);
+
+        let mut st_bull = LimitOcoState::new_with_config(base_cfg.clone(), bar_ts - HOUR_MS);
+        st_bull.process_closed_bar_with_opts(bar_ts, &bars_bull, &fund_map, &cls_map, None, true);
+        let pos_bull = st_bull.positions.get("CFXUSDT").expect("Sleeve D must enter at 1.0x in bull trend");
+        let expected_bull_risk = base_cfg.capital * base_cfg.d_risk_per_trade;
+        assert!(
+            (pos_bull.risk_usd - expected_bull_risk).abs() < 0.5,
+            "expected bull full risk_usd≈{expected_bull_risk}, got {}",
+            pos_bull.risk_usd
+        );
+        assert!(!pos_bull.reason.contains("BTC空头"));
+
+        let mut st_bull_live = LimitOcoState::new_with_config(base_cfg, bar_ts - HOUR_MS);
+        let live_sigs_bull = st_bull_live.scan_closed_bar_signals(bar_ts, &bars_bull, &fund_map, &cls_map, true);
+        let d_sig_bull = live_sigs_bull.iter().find(|s| s.sleeve == "D").expect("live D signal in bull");
+        assert!((d_sig_bull.risk_mult - 1.00).abs() < 1e-12);
+    }
 }

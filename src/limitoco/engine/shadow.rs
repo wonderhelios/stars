@@ -429,9 +429,15 @@ impl LimitOcoState {
             }
             }
 
-            // Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long — independent slot & risk budget)
+            // Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long — independent slot & risk budget;
+            // V3.6 scales risk by `d_btc_down_scale` when BTC EMA168 < EMA336)
+            let d_regime_scale = self.config.d_regime_risk_scale(btc_ctx.ema168, btc_ctx.ema336);
             let mut d_open = self.positions.values().filter(|p| p.sleeve == "D").count();
-            if self.config.enabled_d && d_open < self.config.sleeve_d_max_pos && equity > 0.0 {
+            if self.config.enabled_d
+                && d_regime_scale > 0.0
+                && d_open < self.config.sleeve_d_max_pos
+                && equity > 0.0
+            {
                 let mut cands = Vec::new();
                 for sym in &top_d_crypto {
                     if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
@@ -446,6 +452,10 @@ impl LimitOcoState {
                         let (sig, tag) = detect_sleeve_d(sym, cls, s_bars, ind, fev, *idx, &self.config);
                         self.record_funnel_tag("D", tag);
                         if let Some(mut s) = sig {
+                            if d_regime_scale < 1.0 - 1e-9 {
+                                s.risk_mult *= d_regime_scale;
+                                s.reason = format!("{} · BTC空头{:.2}x", s.reason, d_regime_scale);
+                            }
                             let snap = oi_by_sym.and_then(|m| m.get(sym));
                             match apply_oi_filter_and_scale(&self.config, &mut s, snap) {
                                 Ok(Some(msg)) => {
@@ -491,7 +501,11 @@ impl LimitOcoState {
                     if sl_px <= 0.0 || sl_dist < self.config.d_min_sl_pct || sl_dist > self.config.d_max_sl_pct {
                         continue;
                     }
-                    let risk_usd = size_base * self.config.d_risk_per_trade;
+                    let d_rm = if sig.risk_mult.is_finite() { sig.risk_mult.clamp(0.0, 2.0) } else { 1.0 };
+                    if d_rm <= 0.0 {
+                        continue;
+                    }
+                    let risk_usd = size_base * self.config.d_risk_per_trade * d_rm;
                     let notional = (risk_usd / sl_dist).min(size_base * self.config.d_max_pos_lev);
                     if d_gross + notional > equity * self.config.d_max_gross_lev {
                         continue;
@@ -809,8 +823,11 @@ impl LimitOcoState {
         }
         }
 
-        // Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long — independent slot cap)
+        // Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long — independent slot cap;
+        // V3.6 scales risk by `d_btc_down_scale` when BTC EMA168 < EMA336)
+        let d_regime_scale = self.config.d_regime_risk_scale(btc_ctx.ema168, btc_ctx.ema336);
         if self.config.enabled_d
+            && d_regime_scale > 0.0
             && self.positions.values().filter(|p| p.sleeve == "D").count() < self.config.sleeve_d_max_pos
         {
             let mut cands = Vec::new();
@@ -829,7 +846,11 @@ impl LimitOcoState {
                 if let Some((s_bars, ind, idx)) = sliced.get(sym) {
                     let (sig, tag) = detect_sleeve_d(sym, cls, s_bars, ind, fev, *idx, &self.config);
                     self.record_funnel_tag("D", tag);
-                    if let Some(s) = sig {
+                    if let Some(mut s) = sig {
+                        if d_regime_scale < 1.0 - 1e-9 {
+                            s.risk_mult *= d_regime_scale;
+                            s.reason = format!("{} · BTC空头{:.2}x", s.reason, d_regime_scale);
+                        }
                         cands.push(s);
                     }
                 }

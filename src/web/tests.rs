@@ -150,6 +150,8 @@ mod web_tests {
                             "b_oi_surge_chg6_pct": 0.012,
                             "b_oi_surge_risk_mult": 0.45,
                             "d_min_oi_to_vol24": 0.13,
+                            "d_max_sl_pct": 0.09,
+                            "d_btc_down_scale": 0.45,
                             "a_sniper_enabled": true,
                             "a_sniper_shadow_only": true,
                             "a_long_vol_mult": 2.6,
@@ -194,6 +196,8 @@ mod web_tests {
         assert_eq!(sv["config"]["b_oi_surge_chg6_pct"], 0.012);
         assert_eq!(sv["config"]["b_oi_surge_risk_mult"], 0.45);
         assert_eq!(sv["config"]["d_min_oi_to_vol24"], 0.13);
+        assert_eq!(sv["config"]["d_max_sl_pct"], 0.09);
+        assert_eq!(sv["config"]["d_btc_down_scale"], 0.45);
         assert_eq!(sv["config"]["a_sniper_enabled"], true);
         assert_eq!(sv["config"]["a_sniper_shadow_only"], true);
         assert_eq!(sv["config"]["a_long_vol_mult"], 2.6);

@@ -117,8 +117,12 @@ async fn submit_live_sleeve_d_entry(
     if sl_est <= 0.0 || sl_dist < state.config.d_min_sl_pct || sl_dist > state.config.d_max_sl_pct {
         return;
     }
+    let d_rm = if sig.risk_mult.is_finite() { sig.risk_mult.clamp(0.0, 2.0) } else { 1.0 };
+    if d_rm <= 0.0 {
+        return;
+    }
     let size_base = if state.config.compounding { equity } else { state.capital };
-    let risk_usd_est = size_base * state.config.d_risk_per_trade;
+    let risk_usd_est = size_base * state.config.d_risk_per_trade * d_rm;
     let notional = (risk_usd_est / sl_dist).min(size_base * state.config.d_max_pos_lev);
     if *d_gross + notional > equity * state.config.d_max_gross_lev {
         return;

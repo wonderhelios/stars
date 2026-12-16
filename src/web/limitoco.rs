@@ -113,6 +113,7 @@ pub(super) struct LimitOcoConfigBody {
     d_sl_atr: Option<f64>,
     d_min_sl_pct: Option<f64>,
     d_max_sl_pct: Option<f64>,
+    d_btc_down_scale: Option<f64>,
     d_ema_exit_period: Option<usize>,
     d_ema_min_hold: Option<usize>,
     d_max_hold_hours: Option<usize>,
@@ -223,6 +224,7 @@ pub(super) async fn limitoco_config_save(
     if let Some(v) = body.d_sl_atr { cfg.d_sl_atr = v; }
     if let Some(v) = body.d_min_sl_pct { cfg.d_min_sl_pct = v; }
     if let Some(v) = body.d_max_sl_pct { cfg.d_max_sl_pct = v; }
+    if let Some(v) = body.d_btc_down_scale { cfg.d_btc_down_scale = v; }
     if let Some(v) = body.d_ema_exit_period { cfg.d_ema_exit_period = v; }
     if let Some(v) = body.d_ema_min_hold { cfg.d_ema_min_hold = v; }
     if let Some(v) = body.d_max_hold_hours { cfg.d_max_hold_hours = v; }
@@ -249,7 +251,7 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 多{:.2}/空{:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 3h撤离 {:.1}% / 6hOI>{:.1}%→{:.2}x / CB互斥({}) · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 多{:.2}/空{:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 3h撤离 {:.1}% / 6hOI>{:.1}%→{:.2}x / CB互斥({}) · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / SL≤{:.0}% / 空头{:.2}x / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade_for("A") * 100.0,
                 cfg.risk_per_trade_for("B") * 100.0,
@@ -280,6 +282,8 @@ pub(super) async fn limitoco_config_save(
                 cfg.d_top_n_liquid,
                 cfg.d_max_funding_bp,
                 cfg.d_min_oi_to_vol24,
+                cfg.d_max_sl_pct * 100.0,
+                cfg.d_btc_down_scale,
                 if cfg.d_has_partial_tp() {
                     format!("{:.0}%@{:.1}R", cfg.d_tp1_frac * 100.0, cfg.d_tp1_rr)
                 } else {

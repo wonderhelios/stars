@@ -254,9 +254,10 @@ pub(crate) fn build_candidate_radar(
         }
     }
 
-    // 4. Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long on Top-150 crypto)
+    // 4. Sleeve D (V3.0 Negative-Funding Short-Squeeze Breakout Long on Top-150 crypto; V3.6 SL≤8% & BTC bear scale)
     if cfg.enabled_d {
         const D_GAP_MAX_PCT: f64 = 5.0;
+        let d_regime_scale = cfg.d_regime_risk_scale(btc.ema168, btc.ema336);
         for sym in top_d_crypto {
             if open_syms.contains_key(sym) || pend_syms.contains_key(sym) {
                 continue;
@@ -299,16 +300,24 @@ pub(crate) fn build_candidate_radar(
             let sl_pct = (cl - sl) / cl;
             let sl_ok = sl > 0.0 && sl_pct >= cfg.d_min_sl_pct && sl_pct <= cfg.d_max_sl_pct;
             let d_cd = cooldowns.get(&format!("D:{sym}")).copied().unwrap_or(0) > bar_close_ms;
-            let (status, blocker) = if d_cd {
+            let (status, blocker) = if d_regime_scale <= 0.0 {
+                ("blocked", "BTC空头停开".to_string())
+            } else if d_cd {
                 ("blocked", "冷却中".to_string())
             } else if cfg.d_only_8h_funding && interval_h.map_or(true, |h| h < 7) {
                 ("blocked", format!("非8h结算({}h)", interval_h.unwrap_or(0)))
             } else if !sl_ok {
-                ("blocked", "SL超限".to_string())
+                if sl_pct > cfg.d_max_sl_pct {
+                    ("blocked", format!("SL{:.1}%>{:.0}%", sl_pct * 100.0, cfg.d_max_sl_pct * 100.0))
+                } else {
+                    ("blocked", "SL超限".to_string())
+                }
             } else if gap_pct > 0.0 {
                 ("near", "待破7d高".to_string())
             } else if vol_ratio < cfg.d_vol_mult {
                 ("blocked", format!("量比<{:.1}x", cfg.d_vol_mult))
+            } else if d_regime_scale < 1.0 - 1e-9 {
+                ("ready", format!("达标(空头{:.1}x)", d_regime_scale))
             } else {
                 ("ready", "已达标".to_string())
             };
