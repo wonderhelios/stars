@@ -137,6 +137,7 @@ mod web_tests {
                             "sleeve_a_max_same_side_short": 3,
                             "a_tp1_rr": 1.2,
                             "a_tp2_rr": 1.8,
+                            "a_tp1_frac": 0.75,
                             "sleeve_b_max_pos": 3,
                             "sleeve_c_max_pos": 3,
                             "c_coin_drop24_pct": 0.10,
@@ -178,6 +179,7 @@ mod web_tests {
         assert_eq!(sv["config"]["sleeve_a_max_same_side_short"], 3);
         assert_eq!(sv["config"]["a_tp1_rr"], 1.2);
         assert_eq!(sv["config"]["a_tp2_rr"], 1.8);
+        assert_eq!(sv["config"]["a_tp1_frac"], 0.75);
         assert_eq!(sv["config"]["sleeve_b_max_pos"], 3);
         assert_eq!(sv["config"]["a_vol_mult"], 1.2);
         assert_eq!(sv["config"]["b_rsi2_min"], 87.5);

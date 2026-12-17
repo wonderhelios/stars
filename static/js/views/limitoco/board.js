@@ -207,7 +207,7 @@ export function renderBoardView(ctx) {
                 <span class="pill warn">${slvA.open || 0}/${slvA.max || 3} 仓</span>
               </div>
               <div class="ap-sleeve-meta">
-                <span>量比 多${Number(cfg.a_long_vol_mult ?? 2.5).toFixed(1)}/空${Number(cfg.a_vol_mult ?? 1.2).toFixed(1)}x · 阶梯 ${cfg.a_tp1_rr ?? 1.2}/${cfg.a_tp2_rr ?? 1.8}R${cfg.a_sniper_enabled !== false ? (cfg.a_sniper_shadow_only ? " · SNIPER4F[影子]" : " · 空SNIPER4F") : ""} · ${slvA.trades || 0} 笔</span>
+                <span>量比 多${Number(cfg.a_long_vol_mult ?? 2.5).toFixed(1)}/空${Number(cfg.a_vol_mult ?? 1.2).toFixed(1)}x · 阶梯 ${Math.round((cfg.a_tp1_frac ?? 0.75) * 100)}%@${cfg.a_tp1_rr ?? 1.2}/${cfg.a_tp2_rr ?? 1.8}R${cfg.a_sniper_enabled !== false ? (cfg.a_sniper_shadow_only ? " · SNIPER4F[影子]" : " · 空SNIPER4F") : ""} · ${slvA.trades || 0} 笔</span>
                 <b class="${signCls(slvA.sum_r)}">${slvA.sum_r >= 0 ? "+" : ""}${fmtNum(slvA.sum_r || 0, 2)}R</b>
               </div>
             </div>

@@ -137,7 +137,7 @@ fn d_a_max_ss() -> usize { 2 }
 fn d_a_max_ss_short() -> usize { 3 }
 fn d_a_tp1_rr() -> f64 { 1.2 }
 fn d_a_tp2_rr() -> f64 { 1.8 }
-fn d_a_tp1_frac() -> f64 { 0.50 }
+pub(super) fn d_a_tp1_frac() -> f64 { 0.75 }
 fn d_b_max_pos() -> usize { 2 }
 fn d_b_max_ss() -> usize { 2 }
 fn d_c_max_pos() -> usize { 3 }
@@ -244,7 +244,7 @@ pub struct LimitOcoConfig {
     /// Sleeve A 纯 Maker 两段阶梯止盈：第二段止盈 R 倍数（默认 1.8R；若 <= a_tp1_rr 则退化为单段止盈）。
     #[serde(default = "d_a_tp2_rr")]
     pub a_tp2_rr: f64,
-    /// Sleeve A 第一段止盈仓位比例（默认 0.50 即 50% @ TP1 + 50% @ TP2）。
+    /// Sleeve A 第一段止盈仓位比例（V3.6.1 默认 0.75 即 75% @ TP1 + 25% @ TP2）。
     #[serde(default = "d_a_tp1_frac")]
     pub a_tp1_frac: f64,
     #[serde(default = "d_b_max_pos")]

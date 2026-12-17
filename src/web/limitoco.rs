@@ -251,7 +251,7 @@ pub(super) async fn limitoco_config_save(
             "",
             "",
             format!(
-                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 多{:.2}/空{:.2}x / 多{}/空{} / 阶梯 {:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 3h撤离 {:.1}% / 6hOI>{:.1}%→{:.2}x / CB互斥({}) · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / SL≤{:.0}% / 空头{:.2}x / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
+                "更新参数 · {} 档 (A/B/C/D {:.2}/{:.2}/{:.2}/{:.2}%R) · A量比 多{:.2}/空{:.2}x / 多{}/空{} / 阶梯 {:.0}%@{:.1}R/{:.1}R / SNIPER4F({}) · B RSI2≥{:.1} / 反比SL {:.1}% / 急拉 {:.1}% / 3h撤离 {:.1}% / 6hOI>{:.1}%→{:.2}x / CB互斥({}) · C 恐慌多({} 24h≤-{:.0}% RSI2≤{:.0} -{:.2}ATR/{:.2}R) · D 轧空多({} {:.2}%R / {}仓 / Top{} / 费率≤{:.2}bp / OI/Vol≥{:.2} / SL≤{:.0}% / 空头{:.2}x / TP1 {} / EMA{}) · 单仓 {:.1}x / 总杠杆 {:.1}x · 熔断 -{:.1}R",
                 cfg.risk_tier,
                 cfg.risk_per_trade_for("A") * 100.0,
                 cfg.risk_per_trade_for("B") * 100.0,
@@ -261,6 +261,7 @@ pub(super) async fn limitoco_config_save(
                 cfg.a_vol_mult,
                 cfg.sleeve_a_max_same_side,
                 cfg.sleeve_a_max_same_side_short,
+                cfg.a_tp1_frac * 100.0,
                 cfg.a_tp1_rr,
                 cfg.a_tp2_rr,
                 if !cfg.a_sniper_enabled { "关" } else if cfg.a_sniper_shadow_only { "影子" } else { "开" },

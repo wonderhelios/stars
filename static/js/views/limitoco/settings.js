@@ -65,6 +65,7 @@ export function renderSettingsView(ctx) {
             <div class="field"><label>A 多单量比 (x)</label><input id="lo-f-alvolm" type="number" step="0.05" min="0.5" max="5" value="${(cfg.a_long_vol_mult ?? 2.5).toFixed(2)}" /></div>
             <div class="field"><label>A 阶梯 TP1 (R)</label><input id="lo-f-atp1" type="number" step="0.1" min="0.4" max="5" value="${(cfg.a_tp1_rr ?? 1.2).toFixed(1)}" /></div>
             <div class="field"><label>A 阶梯 TP2 (R)</label><input id="lo-f-atp2" type="number" step="0.1" min="0" max="8" value="${(cfg.a_tp2_rr ?? 1.8).toFixed(1)}" /></div>
+            <div class="field"><label>A TP1 落袋比例 (%)</label><input id="lo-f-atp1frac" type="number" step="5" min="10" max="100" value="${Math.round((cfg.a_tp1_frac ?? 0.75) * 100)}" /></div>
             <div class="field"><label>A 多单同向上限</label><input id="lo-f-assl" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side ?? 2}" /></div>
             <div class="field"><label>A 空单同向上限</label><input id="lo-f-asss" type="number" min="1" max="6" value="${cfg.sleeve_a_max_same_side_short ?? 3}" /></div>
             <div class="field"><label>单币冷却 (h)</label><input id="lo-f-cool" type="number" step="6" min="0" max="240" value="${cfg.cooldown_hours ?? 72}" /></div>
@@ -286,6 +287,8 @@ export function renderSettingsView(ctx) {
     const aTp1 = Number(document.getElementById("lo-f-atp1")?.value) || 1.2;
     const aTp2Raw = Number(document.getElementById("lo-f-atp2")?.value);
     const aTp2 = Number.isFinite(aTp2Raw) ? aTp2Raw : 1.8;
+    const aTp1FracRaw = Number(document.getElementById("lo-f-atp1frac")?.value);
+    const aTp1Frac = Number.isFinite(aTp1FracRaw) && aTp1FracRaw > 0 ? Math.min(1.0, Math.max(0.1, aTp1FracRaw / 100)) : 0.75;
     const bRsiMin = Number(document.getElementById("lo-f-brsi")?.value) || 87.5;
     const bInvSlRaw = Number(document.getElementById("lo-f-binvsl")?.value);
     const bInvSlRef = Number.isFinite(bInvSlRaw) ? Math.max(0, bInvSlRaw) / 100 : 0.09;
@@ -324,6 +327,7 @@ export function renderSettingsView(ctx) {
       b_cb_mutex_pause: !!document.getElementById("lo-f-bcbmut")?.checked,
       a_tp1_rr: aTp1,
       a_tp2_rr: aTp2,
+      a_tp1_frac: aTp1Frac,
       sleeve_a_max_same_side: aSsLong,
       sleeve_a_max_same_side_short: aSsShort,
       cooldown_hours: parseInt(document.getElementById("lo-f-cool")?.value || "72", 10),

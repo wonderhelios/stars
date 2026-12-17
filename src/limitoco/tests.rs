@@ -1334,7 +1334,7 @@ mod tests {
         let r = (sig.limit_px - sig.sl_px).abs();
         assert!((sig.tp_px - (sig.limit_px + 1.2 * r)).abs() < 1e-9);
         assert!((sig.tp2_px - (sig.limit_px + 1.8 * r)).abs() < 1e-9);
-        assert!((sig.tp1_frac - 0.50).abs() < 1e-9);
+        assert!((sig.tp1_frac - 0.75).abs() < 1e-9);
 
         // When a_tp2_rr <= a_tp1_rr, cleanly falls back to single TP
         let mut cfg_single = cfg.clone();
@@ -3118,10 +3118,21 @@ mod tests {
         assert!((loaded_custom.config.d_max_sl_pct - 0.15).abs() < 1e-12);
 
         let mut st_v36 = LimitOcoState::default();
+        st_v36.version = "v3.6-rust-abcd-ddown05-sl08".into();
         st_v36.config.d_max_sl_pct = 0.22;
+        st_v36.config.a_tp1_frac = 0.50;
         st_v36.save(&p_v36).unwrap();
         let loaded_v36 = LimitOcoState::load(&p_v36);
         assert!((loaded_v36.config.d_max_sl_pct - 0.22).abs() < 1e-12);
+        assert!((loaded_v36.config.a_tp1_frac - 0.75).abs() < 1e-12);
+
+        // Post-v3.6.1 custom a_tp1_frac = 0.50 must NOT be overwritten on reload
+        let p_v361 = tmp_dir.join("v361_override.json");
+        let mut st_v361 = LimitOcoState::default();
+        st_v361.config.a_tp1_frac = 0.50;
+        st_v361.save(&p_v361).unwrap();
+        let loaded_v361 = LimitOcoState::load(&p_v361);
+        assert!((loaded_v361.config.a_tp1_frac - 0.50).abs() < 1e-12);
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
         // 3. `detect_sleeve_d` rejects high-volatility SL > 8% (e.g. ~12% like live WOOUSDT)
