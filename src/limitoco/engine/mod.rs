@@ -17,7 +17,7 @@ impl LimitOcoState {
         rem_exit_fee: f64,
         rem_pnl_price: f64,
     ) -> (f64, f64, f64) {
-        if pos.tp1_filled && pos.tp1_filled_qty > 0.0 {
+        if (pos.tp1_filled || pos.tp2_filled) && pos.tp1_filled_qty > 0.0 {
             let tot_qty = (pos.tp1_filled_qty + pos.qty).max(1e-12);
             let vwap = (pos.tp1_filled_qty * pos.tp1_fill_px + pos.qty * rem_exit_px) / tot_qty;
             (
@@ -56,15 +56,23 @@ impl LimitOcoState {
         pos.partial_realized_pnl += pnl1;
         pos.partial_exit_fee += fee1;
         pos.tp1_filled = true;
-        pos.tp1_fill_px = pos.tp_px;
-        pos.tp1_filled_qty = q1;
+        let prev_q = pos.tp1_filled_qty.max(0.0);
+        let new_q = prev_q + q1;
+        pos.tp1_fill_px = if prev_q > 0.0 {
+            (prev_q * pos.tp1_fill_px + q1 * pos.tp_px) / new_q.max(1e-12)
+        } else {
+            pos.tp_px
+        };
+        pos.tp1_filled_qty = new_q;
         pos.qty = q2;
         pos.notional = q2 * pos.tp_px;
 
         let side_cn = if pos.side == 1 { "做多" } else { "做空" };
         let net1 = pnl1 - fee1;
         let r1 = net1 / pos.risk_usd.max(1e-9);
-        let tail_desc = if pos.is_ema_trailing() {
+        let tail_desc = if pos.has_d_partial_tp2() && !pos.tp2_filled {
+            format!("余仓冲刺 TP2 {:.6} + EMA{} 追踪（原硬止损不变）", pos.tp2_px, pos.ema_exit_period)
+        } else if pos.is_ema_trailing() {
             format!("余仓继续由 EMA{} 追踪（原硬止损不变）", pos.ema_exit_period)
         } else {
             format!("余仓冲刺 TP2 {:.6}", pos.tp2_px)
@@ -84,6 +92,56 @@ impl LimitOcoState {
                 net1,
                 r1,
                 tail_desc
+            ),
+        );
+    }
+
+    /// Record Sleeve D's 2nd pure partial skim (`30%@3.0R`) in Shadow mode while leaving the remaining tail on EMA18.
+    pub(in crate::limitoco) fn apply_shadow_d_tp2_fill(&mut self, ts_ms: i64, pos: &mut OpenPosition) {
+        if !pos.has_d_partial_tp2() || pos.tp2_filled {
+            return;
+        }
+        let orig = pos.effective_orig_qty();
+        let q2 = pos.tp2_qty.min((pos.qty * 0.99).max(0.0));
+        let q_rem = (pos.qty - q2).max(0.0);
+        if q2 <= 0.0 || q_rem <= 0.0 {
+            return;
+        }
+        let pnl2 = q2 * (pos.tp2_px - pos.entry_px);
+        let fee2 = q2 * pos.tp2_px * self.config.maker_fee;
+        self.cash += pnl2 - fee2;
+        self.total_fees += fee2;
+        pos.partial_realized_pnl += pnl2;
+        pos.partial_exit_fee += fee2;
+        pos.tp2_filled = true;
+        let prev_q = pos.tp1_filled_qty.max(0.0);
+        let new_q = prev_q + q2;
+        pos.tp1_fill_px = if prev_q > 0.0 {
+            (prev_q * pos.tp1_fill_px + q2 * pos.tp2_px) / new_q.max(1e-12)
+        } else {
+            pos.tp2_px
+        };
+        pos.tp1_filled_qty = new_q;
+        pos.qty = q_rem;
+        pos.notional = q_rem * pos.tp2_px;
+
+        let net2 = pnl2 - fee2;
+        let r2 = net2 / pos.risk_usd.max(1e-9);
+        self.log_event(
+            ts_ms,
+            "TP2",
+            &pos.symbol,
+            &pos.sleeve,
+            format!(
+                "[{}] {} 做多 TP2 二段落袋 {:.0}% @ {:.6} · 落袋 {:+.2} USDT ({:+.2}R)，剩余 {:.0}% 由 EMA{} 追踪",
+                pos.sleeve,
+                pos.symbol,
+                (q2 / orig.max(1e-12)) * 100.0,
+                pos.tp2_px,
+                net2,
+                r2,
+                (q_rem / orig.max(1e-12)) * 100.0,
+                pos.ema_exit_period
             ),
         );
     }
@@ -626,6 +684,7 @@ impl LimitOcoState {
             tp_order_id: None,
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,

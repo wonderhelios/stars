@@ -33,8 +33,8 @@ impl LimitOcoState {
                 let pnl_p = pos.qty * if pos.side == 1 { fill_px - pos.entry_px } else { pos.entry_px - fill_px };
                 let fee = pos.qty * fill_px * self.config.sl_cost;
                 let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, fill_px, fee, pnl_p);
-                let reason = if pos.tp1_filled { "TP1+SL" } else { "SL" };
-                self.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, reason);
+                let reason = pos.format_partial_exit_reason("SL");
+                self.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, &reason);
                 continue;
             }
             if pos.is_ema_trailing() {
@@ -43,6 +43,12 @@ impl LimitOcoState {
                     && px >= pos.tp_px * (1.0 + self.config.tp_pen)
                 {
                     self.apply_shadow_tp1_fill(ts_ms, &mut pos);
+                }
+                if pos.has_d_partial_tp2()
+                    && !pos.tp2_filled
+                    && px >= pos.tp2_px * (1.0 + self.config.tp_pen)
+                {
+                    self.apply_shadow_d_tp2_fill(ts_ms, &mut pos);
                 }
             } else if pos.has_ladder() {
                 if !pos.tp1_filled

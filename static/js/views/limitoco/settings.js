@@ -11,7 +11,7 @@ export function renderSettingsView(ctx) {
     <div class="ap-page-head">
       <div>
         <h1 class="ap-page-title">策略与风控设置</h1>
-        <div class="ap-page-sub">Limit-OCO V3.3 · A 7d突破(空SNIPER4F) + B 高胜率急拉空(6hOI缩仓) + C G6恐慌狙击多 + D 负费率轧空多(OI/Vol+30%@1.4R)</div>
+        <div class="ap-page-sub">Limit-OCO V3.6.2 · A 7d突破(75%@1.2R/空SNIPER4F) + B 高胜率急拉空(6hOI缩仓) + C G6恐慌狙击多 + D 负费率轧空多(30%@1.4R+30%@3.0R/EMA18≥3h)</div>
       </div>
     </div>
 
@@ -93,7 +93,10 @@ export function renderSettingsView(ctx) {
             <div class="field"><label>D BTC空头缩仓倍数 (x，0=停开)</label><input id="lo-f-ddownscale" type="number" step="0.05" min="0" max="1" value="${(cfg.d_btc_down_scale ?? 0.5).toFixed(2)}" /></div>
             <div class="field"><label>D TP1 止盈目标 (R，0=关)</label><input id="lo-f-dtp1rr" type="number" step="0.1" min="0" max="5" value="${(cfg.d_tp1_rr ?? 1.4).toFixed(1)}" /></div>
             <div class="field"><label>D TP1 落袋比例 (%)</label><input id="lo-f-dtp1frac" type="number" step="5" min="10" max="70" value="${Math.round((cfg.d_tp1_frac ?? 0.3) * 100)}" /></div>
+            <div class="field"><label>D TP2 止盈目标 (R，0=关)</label><input id="lo-f-dtp2rr" type="number" step="0.1" min="0" max="10" value="${(cfg.d_tp2_rr ?? 3.0).toFixed(1)}" /></div>
+            <div class="field"><label>D TP2 落袋比例 (%)</label><input id="lo-f-dtp2frac" type="number" step="5" min="0" max="50" value="${Math.round((cfg.d_tp2_frac ?? 0.3) * 100)}" /></div>
             <div class="field"><label>D 离场 EMA (h)</label><input id="lo-f-dema" type="number" step="1" min="6" max="48" value="${cfg.d_ema_exit_period ?? 18}" /></div>
+            <div class="field"><label>D EMA 最小持仓 (h)</label><input id="lo-f-demamin" type="number" step="1" min="1" max="48" value="${cfg.d_ema_min_hold ?? 3}" /></div>
             <div class="field"><label>A-C Top-N 流动性池</label><input id="lo-f-topn" type="number" step="5" min="20" max="150" value="${cfg.top_n_liquid ?? 80}" /></div>
             <div class="field" style="grid-column: 1 / -1"><label>行情代理 URL</label><input id="lo-f-proxy" type="text" value="${esc(cfg.proxy_url || "")}" placeholder="直连留空" /></div>
           </div>
@@ -242,6 +245,8 @@ export function renderSettingsView(ctx) {
     if (bCbMutEl) bCbMutEl.checked = true;
     document.getElementById("lo-f-atp1").value = "1.2";
     document.getElementById("lo-f-atp2").value = "1.8";
+    const aTp1FracEl = document.getElementById("lo-f-atp1frac");
+    if (aTp1FracEl) aTp1FracEl.value = "75";
     document.getElementById("lo-f-assl").value = "2";
     document.getElementById("lo-f-asss").value = "3";
     document.getElementById("lo-f-cool").value = "72";
@@ -254,8 +259,18 @@ export function renderSettingsView(ctx) {
     document.getElementById("lo-f-boichg").value = "1.0";
     document.getElementById("lo-f-boimult").value = "0.50";
     document.getElementById("lo-f-doiv").value = "0.12";
+    const dMaxSlEl = document.getElementById("lo-f-dmaxsl");
+    if (dMaxSlEl) dMaxSlEl.value = "8.0";
+    const dDownEl = document.getElementById("lo-f-ddownscale");
+    if (dDownEl) dDownEl.value = "0.50";
     document.getElementById("lo-f-dtp1rr").value = "1.4";
     document.getElementById("lo-f-dtp1frac").value = "30";
+    const dTp2RrEl = document.getElementById("lo-f-dtp2rr");
+    if (dTp2RrEl) dTp2RrEl.value = "3.0";
+    const dTp2FracEl = document.getElementById("lo-f-dtp2frac");
+    if (dTp2FracEl) dTp2FracEl.value = "30";
+    const dEmaMinEl = document.getElementById("lo-f-demamin");
+    if (dEmaMinEl) dEmaMinEl.value = "3";
     const asniperEl = document.getElementById("lo-f-asniper");
     if (asniperEl) asniperEl.checked = true;
     const ashadowEl = document.getElementById("lo-f-asnipershadow");
@@ -311,6 +326,13 @@ export function renderSettingsView(ctx) {
     const dTp1Rr = Number.isFinite(dTp1RrRaw) ? Math.max(0, dTp1RrRaw) : 1.4;
     const dTp1FracRaw = Number(document.getElementById("lo-f-dtp1frac")?.value);
     const dTp1Frac = Number.isFinite(dTp1FracRaw) && dTp1FracRaw > 0 ? Math.min(0.7, Math.max(0.1, dTp1FracRaw / 100)) : 0.30;
+    const dTp2RrStr = document.getElementById("lo-f-dtp2rr")?.value?.trim();
+    const dTp2RrRaw = dTp2RrStr === "" || dTp2RrStr == null ? NaN : Number(dTp2RrStr);
+    const dTp2Rr = Number.isFinite(dTp2RrRaw) ? Math.min(10, Math.max(0, dTp2RrRaw)) : 3.0;
+    const dTp2FracStr = document.getElementById("lo-f-dtp2frac")?.value?.trim();
+    const dTp2FracRaw = dTp2FracStr === "" || dTp2FracStr == null ? NaN : Number(dTp2FracStr);
+    const dTp2Frac = Number.isFinite(dTp2FracRaw) ? Math.min(0.5, Math.max(0, dTp2FracRaw / 100)) : 0.30;
+    const dEmaMinHold = Math.max(1, parseInt(document.getElementById("lo-f-demamin")?.value || "3", 10) || 3);
     const payload = {
       risk_tier: document.getElementById("lo-f-tier")?.value || "1.0x",
       capital: Number(document.getElementById("lo-f-cap")?.value) || 10000,
@@ -356,9 +378,12 @@ export function renderSettingsView(ctx) {
       d_btc_down_scale: dDownScale,
       d_tp1_rr: dTp1Rr,
       d_tp1_frac: dTp1Frac,
+      d_tp2_rr: dTp2Rr,
+      d_tp2_frac: dTp2Frac,
       a_sniper_enabled: !!document.getElementById("lo-f-asniper")?.checked,
       a_sniper_shadow_only: !!document.getElementById("lo-f-asnipershadow")?.checked,
       d_ema_exit_period: parseInt(document.getElementById("lo-f-dema")?.value || "18", 10),
+      d_ema_min_hold: dEmaMinHold,
       d_only_8h_funding: !!document.getElementById("lo-f-d8h")?.checked,
       top_n_liquid: parseInt(document.getElementById("lo-f-topn")?.value || "80", 10),
       proxy_url: (document.getElementById("lo-f-proxy")?.value || "").trim(),

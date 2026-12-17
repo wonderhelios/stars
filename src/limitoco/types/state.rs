@@ -1,8 +1,8 @@
 //! `LimitOcoState` ledger initialization, pure-strategy curve reconstruction, persistence, and legacy migration.
 
 use super::config::{
-    d_a_tp1_frac, d_d_max_sl, d_daily_loss_r, d_margin_mode, d_mode, tier_presets, LimitOcoConfig,
-    RiskTierPreset,
+    d_a_tp1_frac, d_d_ema_min_hold, d_d_max_sl, d_daily_loss_r, d_margin_mode, d_mode,
+    tier_presets, LimitOcoConfig, RiskTierPreset,
 };
 use super::models::{
     BtcRegime, ClosedTrade, OpenPosition, PendingOrder, ShadowEvent, SignalFunnel, SleeveStat,
@@ -321,6 +321,11 @@ impl LimitOcoState {
                 if is_pre_v361 && (st.config.a_tp1_frac - 0.50).abs() < 1e-9 {
                     st.config.a_tp1_frac = d_a_tp1_frac();
                 }
+                // One-time migration from pre-v3.6.2 (d_ema_min_hold legacy default 6h) to v3.6.2 (3h)
+                let is_pre_v362 = is_pre_v361 || st.version == "v3.6.1-rust-abcd-ddown05-sl08-atp75";
+                if is_pre_v362 && st.config.d_ema_min_hold == 6 {
+                    st.config.d_ema_min_hold = d_d_ema_min_hold();
+                }
                 st.config.sanitize();
                 st.mode = st.config.mode.clone();
                 st.margin_mode = d_margin_mode();
@@ -504,6 +509,7 @@ impl LimitOcoState {
                     tp_order_id: None,
                     tp2_order_id: None,
                     tp1_filled: false,
+                    tp2_filled: false,
                     tp1_fill_px: 0.0,
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,

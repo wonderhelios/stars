@@ -195,7 +195,7 @@ export function renderBoardView(ctx) {
 
         <div class="ap-bento-card" style="gap:10px">
           <div class="ap-hero-top">
-            <span class="ap-eyebrow">四策略引擎 V3.6</span>
+            <span class="ap-eyebrow">四策略引擎 V3.6.2</span>
             <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
               ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
             </button>
@@ -237,7 +237,7 @@ export function renderBoardView(ctx) {
                 <span class="pill purple">${slvD.open || 0}/${slvD.max ?? cfg.sleeve_d_max_pos ?? 2} 仓</span>
               </div>
               <div class="ap-sleeve-meta">
-                <span>≤${Number(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}bp${(cfg.d_min_oi_to_vol24 ?? 0.12) > 0 ? ` · OI/V≥${Number(cfg.d_min_oi_to_vol24 ?? 0.12).toFixed(2)}` : ""} · SL≤${Math.round((cfg.d_max_sl_pct ?? 0.08) * 100)}%${(cfg.d_btc_down_scale ?? 0.5) < 0.999 ? ` · 空头${Number(cfg.d_btc_down_scale ?? 0.5).toFixed(2).replace(/\.?0+$/, "")}x` : ""}${(cfg.d_tp1_rr ?? 1.4) >= 0.3 ? ` · ${Math.round((cfg.d_tp1_frac ?? 0.3) * 100)}%@${Number(cfg.d_tp1_rr ?? 1.4).toFixed(1)}R` : ""} · EMA${cfg.d_ema_exit_period ?? 18} · ${slvD.trades || 0} 笔</span>
+                <span>≤${Number(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}bp${(cfg.d_min_oi_to_vol24 ?? 0.12) > 0 ? ` · OI/V≥${Number(cfg.d_min_oi_to_vol24 ?? 0.12).toFixed(2)}` : ""} · SL≤${Math.round((cfg.d_max_sl_pct ?? 0.08) * 100)}%${(cfg.d_btc_down_scale ?? 0.5) < 0.999 ? ` · 空头${Number(cfg.d_btc_down_scale ?? 0.5).toFixed(2).replace(/\.?0+$/, "")}x` : ""}${(cfg.d_tp1_rr ?? 1.4) >= 0.3 ? ` · ${Math.round((cfg.d_tp1_frac ?? 0.3) * 100)}%@${Number(cfg.d_tp1_rr ?? 1.4).toFixed(1)}R${(cfg.d_tp2_rr ?? 3.0) > (cfg.d_tp1_rr ?? 1.4) + 0.05 && (cfg.d_tp2_frac ?? 0.3) >= 0.05 ? `+${Math.round((cfg.d_tp2_frac ?? 0.3) * 100)}%@${Number(cfg.d_tp2_rr ?? 3.0).toFixed(1)}R` : ""}` : ""} · EMA${cfg.d_ema_exit_period ?? 18}(≥${cfg.d_ema_min_hold ?? 3}h) · ${slvD.trades || 0} 笔</span>
                 <b class="${signCls(slvD.sum_r)}">${slvD.sum_r >= 0 ? "+" : ""}${fmtNum(slvD.sum_r || 0, 2)}R</b>
               </div>
             </div>

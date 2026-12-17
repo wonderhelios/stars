@@ -1,8 +1,9 @@
 //! Live Binance account/order reconciliation, bracket self-healing, and free×2 pending queue management.
 
 use super::fills::{
-    aggregate_closing_fills, classify_live_exit_reason, is_algo_sl_triggered,
-    mark_live_tp1_filled, repair_zero_duration_manual_trades, select_closing_fills_for_qty,
+    aggregate_closing_fills, classify_d_live_exit_reason, classify_live_exit_reason,
+    is_algo_sl_triggered, mark_live_d_tp2_filled, mark_live_tp1_filled,
+    repair_zero_duration_manual_trades, select_closing_fills_for_qty,
     should_skip_stale_position_reconcile, split_ladder_qtys, sync_position_funding,
     LIVE_TAKER_FEE,
 };
@@ -39,8 +40,9 @@ async fn reconcile_partial_tp1(
         match binance.query_order(sym, tp1_id).await {
             Ok(o) if o.status == "FILLED" || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0) => {
                 mark_live_tp1_filled(state, pos, o.avg_price, o.executed_qty, ts_ms);
-                if pos.orig_qty > 0.0 && pos.qty >= pos.orig_qty * 0.95 {
-                    pos.qty = (pos.orig_qty - pos.tp1_filled_qty).max(0.0);
+                let expected_rem = (pos.effective_orig_qty() - pos.tp1_filled_qty).max(0.0);
+                if pos.qty > expected_rem + flt.step_size * 0.5 {
+                    pos.qty = expected_rem;
                 }
             }
             Ok(o) if o.status == "CANCELED" || o.status == "EXPIRED" || o.status == "REJECTED" => {
@@ -54,7 +56,12 @@ async fn reconcile_partial_tp1(
     }
 
     if should_rehang_tp1 && !pos.tp1_filled {
-        let rem_for_tp1 = (pos.qty - pos.tp2_qty).min(pos.tp1_qty);
+        let target_after_tp1 = if pos.has_d_partial_tp2() {
+            (pos.effective_orig_qty() - pos.tp1_qty - if pos.tp2_filled { pos.tp2_qty } else { 0.0 }).max(0.0)
+        } else {
+            pos.tp2_qty
+        };
+        let rem_for_tp1 = (pos.qty - target_after_tp1).min(pos.tp1_qty);
         let (q1, q1_str) = round_qty_floor(rem_for_tp1.max(0.0), flt);
         let (tp1_r, tp1_str) = round_price(pos.tp_px, flt, RoundMode::Nearest);
         let min_q = flt.min_qty.max(flt.step_size);
@@ -63,9 +70,66 @@ async fn reconcile_partial_tp1(
             if let Ok(o) = binance.place_tp_limit_reduce(sym, pos.side, &q1_str, &tp1_str, &tp1_oid).await {
                 pos.tp_order_id = Some(o.order_id);
             }
-        } else if pos.orig_qty > 0.0 && pos.qty <= pos.tp2_qty + flt.step_size * 0.5 {
+        } else if pos.orig_qty > 0.0 && pos.qty <= target_after_tp1 + flt.step_size * 0.5 {
             pos.tp1_filled = true;
             pos.tp_order_id = None;
+        }
+    }
+}
+
+/// Detect a live Sleeve D pure partial TP2 fill or self-heal a cancelled/rejected TP2 order
+/// without duplicating on transient API errors (V3.6.2).
+async fn reconcile_d_partial_tp2(
+    state: &mut LimitOcoState,
+    binance: &BinanceClient,
+    sym: &str,
+    pos: &mut OpenPosition,
+    open_by_id: &HashMap<i64, &BinanceOrder>,
+    flt: &SymbolFilter,
+    ts_ms: i64,
+) {
+    if pos.tp2_filled || !pos.has_d_partial_tp2() {
+        return;
+    }
+    let has_tp2 = pos.tp2_order_id.map(|id| open_by_id.contains_key(&id)).unwrap_or(false);
+    if has_tp2 {
+        return;
+    }
+    let mut should_rehang_tp2 = false;
+    if let Some(tp2_id) = pos.tp2_order_id {
+        match binance.query_order(sym, tp2_id).await {
+            Ok(o) if o.status == "FILLED" || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0) => {
+                mark_live_d_tp2_filled(state, pos, o.avg_price, o.executed_qty, ts_ms);
+                let expected_rem = (pos.effective_orig_qty() - pos.tp1_filled_qty).max(0.0);
+                if pos.qty > expected_rem + flt.step_size * 0.5 {
+                    pos.qty = expected_rem;
+                }
+            }
+            Ok(o) if o.status == "CANCELED" || o.status == "EXPIRED" || o.status == "REJECTED" => {
+                pos.tp2_order_id = None;
+                should_rehang_tp2 = true;
+            }
+            _ => {}
+        }
+    } else {
+        should_rehang_tp2 = true;
+    }
+
+    if should_rehang_tp2 && !pos.tp2_filled {
+        let target_after_tp2 =
+            (pos.effective_orig_qty() - pos.tp2_qty - if pos.tp1_filled { pos.tp1_qty } else { 0.0 }).max(0.0);
+        let rem_for_tp2 = (pos.qty - target_after_tp2).min(pos.tp2_qty);
+        let (q2, q2_str) = round_qty_floor(rem_for_tp2.max(0.0), flt);
+        let (tp2_r, tp2_str) = round_price(pos.tp2_px, flt, RoundMode::Nearest);
+        let min_q = flt.min_qty.max(flt.step_size);
+        if q2 >= min_q && (flt.min_notional <= 0.0 || q2 * tp2_r >= flt.min_notional) {
+            let tp2_oid = make_client_oid("tp2", &pos.sleeve, sym, ts_ms + 2);
+            if let Ok(o) = binance.place_tp_limit_reduce(sym, pos.side, &q2_str, &tp2_str, &tp2_oid).await {
+                pos.tp2_order_id = Some(o.order_id);
+            }
+        } else if pos.orig_qty > 0.0 && pos.qty <= target_after_tp2 + flt.step_size * 0.5 {
+            pos.tp2_filled = true;
+            pos.tp2_order_id = None;
         }
     }
 }
@@ -226,6 +290,7 @@ pub(super) async fn reconcile_live(
                         tp_order_id: None,
                         tp2_order_id: None,
                         tp1_filled: false,
+                        tp2_filled: false,
                         tp1_fill_px: 0.0,
                         tp1_filled_qty: 0.0,
                         partial_realized_pnl: 0.0,
@@ -366,6 +431,7 @@ pub(super) async fn reconcile_live(
                     tp_order_id: tp_id,
                     tp2_order_id: tp2_id,
                     tp1_filled: false,
+                    tp2_filled: false,
                     tp1_fill_px: 0.0,
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,
@@ -438,6 +504,8 @@ pub(super) async fn reconcile_live(
             let mut tp1_fill_px_now = pos.tp_px;
             let mut tp1_fill_qty_now = pos.tp1_qty;
             let mut tp2_filled_now = false;
+            let mut tp2_fill_px_now = pos.tp2_px;
+            let mut tp2_fill_qty_now = pos.tp2_qty;
             let mut sl_triggered_now = false;
             let mut tp1_still_open = false;
             let mut tp2_still_open = false;
@@ -467,7 +535,13 @@ pub(super) async fn reconcile_live(
                         if o.status == "FILLED" || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0) {
                             tp2_filled_now = true;
                             if o.avg_price > 0.0 {
-                                exit_px = o.avg_price;
+                                tp2_fill_px_now = o.avg_price;
+                                if pos.has_ladder() {
+                                    exit_px = o.avg_price;
+                                }
+                            }
+                            if o.executed_qty > 0.0 {
+                                tp2_fill_qty_now = o.executed_qty;
                             }
                         } else if o.status == "NEW" || o.status == "PARTIALLY_FILLED" {
                             tp2_still_open = true;
@@ -485,7 +559,7 @@ pub(super) async fn reconcile_live(
                     } else if o.status == "NEW" || o.status == "WORKING" {
                         let tp_fully_hit = if pos.has_ladder() {
                             tp2_filled_now
-                        } else if pos.has_d_partial_tp() {
+                        } else if pos.is_ema_trailing() {
                             false
                         } else {
                             tp1_filled_now
@@ -510,24 +584,37 @@ pub(super) async fn reconcile_live(
                 }
             }
 
-            let exit_reason = classify_live_exit_reason(
-                pos.has_partial_tp(),
-                pos.tp1_filled,
-                tp1_filled_now,
-                tp2_filled_now,
-                sl_triggered_now,
-            );
+            let exit_reason = if pos.has_d_partial_tp() {
+                classify_d_live_exit_reason(
+                    pos.tp1_filled,
+                    tp1_filled_now,
+                    pos.tp2_filled,
+                    tp2_filled_now,
+                    sl_triggered_now,
+                )
+            } else {
+                classify_live_exit_reason(
+                    pos.has_ladder(),
+                    pos.tp1_filled,
+                    tp1_filled_now,
+                    tp2_filled_now,
+                    sl_triggered_now,
+                )
+            };
 
-            // Defense-in-depth: if neither full TP nor SL triggered (`MANUAL` / `TP1+MANUAL`), re-fetch
+            // Defense-in-depth: if neither full TP nor SL triggered (`MANUAL` / `*+MANUAL`), re-fetch
             // a fresh Binance account snapshot BEFORE cancelling live SL/TP brackets so a stale REST
             // snapshot can NEVER nuke protective orders and leave a naked position!
-            if exit_reason == "MANUAL" || exit_reason == "TP1+MANUAL" {
+            if matches!(exit_reason, "MANUAL" | "TP1+MANUAL" | "TP2+MANUAL" | "TP1+TP2+MANUAL") {
                 match binance.fetch_account().await {
                     Ok(fresh_acct) => {
                         if let Some(fresh_lp) = fresh_acct.positions.get(&sym) {
                             if fresh_lp.position_amt.abs() >= flt.step_size * 0.5 {
                                 if pos.has_partial_tp() && tp1_filled_now && !pos.tp1_filled {
                                     mark_live_tp1_filled(state, &mut pos, tp1_fill_px_now, tp1_fill_qty_now, ts_ms);
+                                }
+                                if pos.has_d_partial_tp2() && tp2_filled_now && !pos.tp2_filled {
+                                    mark_live_d_tp2_filled(state, &mut pos, tp2_fill_px_now, tp2_fill_qty_now, ts_ms);
                                 }
                                 pos.qty = fresh_lp.position_amt.abs();
                                 if fresh_lp.entry_price > 0.0 {
@@ -574,9 +661,17 @@ pub(super) async fn reconcile_live(
                 }
             }
 
-            // If TP1 also filled during this final tick before close, fold it into partial state for fallback accuracy
+            // If TP1 / Sleeve D TP2 also filled during this final tick before close, fold into partial state for fallback accuracy
+            let mut partial_folded = false;
             if pos.has_partial_tp() && tp1_filled_now && !pos.tp1_filled {
                 mark_live_tp1_filled(state, &mut pos, tp1_fill_px_now, tp1_fill_qty_now, ts_ms);
+                partial_folded = true;
+            }
+            if pos.has_d_partial_tp2() && tp2_filled_now && !pos.tp2_filled {
+                mark_live_d_tp2_filled(state, &mut pos, tp2_fill_px_now, tp2_fill_qty_now, ts_ms);
+                partial_folded = true;
+            }
+            if partial_folded {
                 pos.qty = (pos.effective_orig_qty() - pos.tp1_filled_qty).max(0.0);
             }
 
@@ -625,7 +720,7 @@ pub(super) async fn reconcile_live(
         pos.hold_bars = pos.hold_hours as usize;
 
         if pos.hold_bars >= pos.max_hold_bars {
-            // Confirm whether TP1 already filled BEFORE cancelling brackets for TIME exit so TP1 profit is never lost!
+            // Confirm whether TP1 / Sleeve D TP2 already filled BEFORE cancelling brackets for TIME exit!
             if pos.has_partial_tp() && !pos.tp1_filled {
                 if let Some(tp1_id) = pos.tp_order_id {
                     if !open_by_id.contains_key(&tp1_id) {
@@ -634,6 +729,19 @@ pub(super) async fn reconcile_live(
                                 || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0)
                             {
                                 mark_live_tp1_filled(state, &mut pos, o.avg_price, o.executed_qty, ts_ms);
+                            }
+                        }
+                    }
+                }
+            }
+            if pos.has_d_partial_tp2() && !pos.tp2_filled {
+                if let Some(tp2_id) = pos.tp2_order_id {
+                    if !open_by_id.contains_key(&tp2_id) {
+                        if let Ok(o) = binance.query_order(&sym, tp2_id).await {
+                            if o.status == "FILLED"
+                                || (o.status != "NEW" && o.status != "PARTIALLY_FILLED" && o.executed_qty > 0.0)
+                            {
+                                mark_live_d_tp2_filled(state, &mut pos, o.avg_price, o.executed_qty, ts_ms);
                             }
                         }
                     }
@@ -667,8 +775,8 @@ pub(super) async fn reconcile_live(
                             }
                         }
                     }
-                    let reason = if pos.tp1_filled { "TP1+TIME" } else { "TIME" };
-                    state.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, reason);
+                    let reason = pos.format_partial_exit_reason("TIME");
+                    state.record_closed_trade(ts_ms, &pos, c_px, c_fee, c_pnl, &reason);
                     continue;
                 }
                 Err(e) => {
@@ -695,10 +803,13 @@ pub(super) async fn reconcile_live(
             }
 
             if pos.is_ema_trailing() {
-                // Sleeve D: keep existing closePosition=true Algo SL untouched; only reconcile optional pure partial TP1.
-                // Legacy D positions (tp_px == 0.0 -> !has_d_partial_tp()) are left completely untouched.
+                // Sleeve D: keep existing closePosition=true Algo SL untouched; only reconcile optional pure partial TP1 & TP2.
+                // Legacy D positions (tp_px == 0.0 -> !has_d_partial_tp(), or tp2_px == 0.0 -> !has_d_partial_tp2()) are left untouched.
                 if pos.has_d_partial_tp() {
                     reconcile_partial_tp1(state, binance, &sym, &mut pos, &open_by_id, &flt, ts_ms).await;
+                }
+                if pos.has_d_partial_tp2() {
+                    reconcile_d_partial_tp2(state, binance, &sym, &mut pos, &open_by_id, &flt, ts_ms).await;
                 }
             } else if pos.has_ladder() {
                 // 1) Detect TP1 fill OR self-heal missing TP1 (NEVER duplicate on transient API error!)

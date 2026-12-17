@@ -58,11 +58,7 @@ pub(super) async fn execute_live_closed_bar_exits(
                         }
                     }
                 }
-                let final_reason = if pos.tp1_filled {
-                    format!("TP1+{reason}")
-                } else {
-                    reason
-                };
+                let final_reason = pos.format_partial_exit_reason(&reason);
                 state.record_closed_trade(ts_ms, &pos, exit_px, exit_fee, pnl_gross, &final_reason);
             }
             Err(e) => {

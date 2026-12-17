@@ -162,7 +162,7 @@ fn d_d_min_sl() -> f64 { 0.01 }
 pub(super) fn d_d_max_sl() -> f64 { 0.08 }
 fn d_d_btc_down_scale() -> f64 { 0.50 }
 fn d_d_ema_exit() -> usize { 18 }
-fn d_d_ema_min_hold() -> usize { 6 }
+pub(super) fn d_d_ema_min_hold() -> usize { 3 }
 fn d_d_max_hold() -> usize { 168 }
 fn d_d_cooldown() -> i64 { 72 }
 fn d_min_sl() -> f64 { 0.005 }
@@ -190,6 +190,8 @@ fn d_a_sniper_min_mult() -> f64 { 0.20 }
 fn d_a_sniper_max_mult() -> f64 { 1.40 }
 fn d_d_tp1_rr() -> f64 { 1.40 }
 fn d_d_tp1_frac() -> f64 { 0.30 }
+fn d_d_tp2_rr() -> f64 { 3.00 }
+fn d_d_tp2_frac() -> f64 { 0.30 }
 pub(super) fn d_one() -> f64 { 1.0 }
 fn d_b_pend_runaway_frac() -> f64 { 0.60 }
 fn d_top_n() -> usize { 80 }
@@ -406,9 +408,15 @@ pub struct LimitOcoConfig {
     /// V3.3 策略 D 纯分段止盈 TP1 盈亏比目标（默认 1.40R，不改原硬止损；设为 0 关闭退化为纯 EMA18）。
     #[serde(default = "d_d_tp1_rr")]
     pub d_tp1_rr: f64,
-    /// V3.3 策略 D TP1 止盈比例（默认 0.30 即 30% 落袋，余 70% 继续由 EMA18 与原硬止损管理）。
+    /// V3.3 策略 D TP1 止盈比例（默认 0.30 即 30% 落袋，余仓继续由 TP2/EMA18 与原硬止损管理）。
     #[serde(default = "d_d_tp1_frac")]
     pub d_tp1_frac: f64,
+    /// V3.6.2 策略 D 第二段纯分段止盈 TP2 盈亏比目标（默认 3.00R，不改原硬止损；设为 0 关闭）。
+    #[serde(default = "d_d_tp2_rr")]
+    pub d_tp2_rr: f64,
+    /// V3.6.2 策略 D TP2 止盈比例（默认 0.30 即原仓 30% 落袋，余下 40% 由 EMA18 追踪）。
+    #[serde(default = "d_d_tp2_frac")]
+    pub d_tp2_frac: f64,
     /// Sleeve B 挂单半途跑飞撤单阈值（占 TP 距离比例，默认 0.60；Sleeve A 固定 1.0）。
     #[serde(default = "d_b_pend_runaway_frac")]
     pub b_pend_runaway_frac: f64,
@@ -519,6 +527,8 @@ impl Default for LimitOcoConfig {
             a_sniper_max_mult: d_a_sniper_max_mult(),
             d_tp1_rr: d_d_tp1_rr(),
             d_tp1_frac: d_d_tp1_frac(),
+            d_tp2_rr: d_d_tp2_rr(),
+            d_tp2_frac: d_d_tp2_frac(),
             b_pend_runaway_frac: d_b_pend_runaway_frac(),
             top_n_liquid: d_top_n(),
             min_daily_vol_usd: d_min_vol(),
@@ -586,6 +596,13 @@ impl LimitOcoConfig {
 
     pub fn d_has_partial_tp(&self) -> bool {
         self.d_tp1_rr >= 0.30 && self.d_tp1_frac > 0.05 && self.d_tp1_frac < 0.95
+    }
+
+    pub fn d_has_partial_tp2(&self) -> bool {
+        self.d_has_partial_tp()
+            && self.d_tp2_rr > self.d_tp1_rr + 1e-6
+            && self.d_tp2_frac > 0.05
+            && (self.d_tp1_frac + self.d_tp2_frac) < 0.95
     }
 
     /// 策略 B 连续反比波动率风险权重（V2.5 `M2_D_C3`：`clip(b_inv_sl_ref / max(sl_dist, 0.01), 0.50, 1.25)`）。
@@ -830,6 +847,15 @@ impl LimitOcoConfig {
             self.d_tp1_frac = d_d_tp1_frac();
         }
         self.d_tp1_frac = self.d_tp1_frac.clamp(0.10, 0.70);
+        if !self.d_tp2_rr.is_finite() || self.d_tp2_rr < 0.0 {
+            self.d_tp2_rr = d_d_tp2_rr();
+        }
+        self.d_tp2_rr = self.d_tp2_rr.clamp(0.0, 10.0);
+        if !self.d_tp2_frac.is_finite() || self.d_tp2_frac < 0.0 {
+            self.d_tp2_frac = d_d_tp2_frac();
+        }
+        let max_tp2 = (0.85 - self.d_tp1_frac).max(0.0).min(0.50);
+        self.d_tp2_frac = self.d_tp2_frac.clamp(0.0, max_tp2);
         self.d_ema_exit_period = self.d_ema_exit_period.clamp(8, 72);
         self.d_ema_min_hold = self.d_ema_min_hold.clamp(1, 48);
         self.d_max_hold_hours = self.d_max_hold_hours.clamp(24, 336);

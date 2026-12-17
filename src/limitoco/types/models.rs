@@ -153,6 +153,8 @@ pub struct OpenPosition {
     #[serde(default)]
     pub tp1_filled: bool,
     #[serde(default)]
+    pub tp2_filled: bool,
+    #[serde(default)]
     pub tp1_fill_px: f64,
     #[serde(default)]
     pub tp1_filled_qty: f64,
@@ -179,7 +181,7 @@ impl OpenPosition {
     }
 
     pub fn has_ladder(&self) -> bool {
-        self.tp2_px > 0.0 && (self.tp2_px - self.tp_px).abs() > 1e-12
+        !self.is_ema_trailing() && self.tp2_px > 0.0 && (self.tp2_px - self.tp_px).abs() > 1e-12
     }
 
     pub fn has_d_partial_tp(&self) -> bool {
@@ -189,6 +191,12 @@ impl OpenPosition {
             && self.tp1_frac < 0.95
     }
 
+    pub fn has_d_partial_tp2(&self) -> bool {
+        self.has_d_partial_tp()
+            && self.tp2_px > self.tp_px + 1e-12
+            && self.tp2_qty > 0.0
+    }
+
     pub fn has_partial_tp(&self) -> bool {
         self.has_ladder() || self.has_d_partial_tp()
     }
@@ -196,7 +204,7 @@ impl OpenPosition {
     pub fn effective_orig_qty(&self) -> f64 {
         if self.orig_qty > 0.0 {
             self.orig_qty
-        } else if self.tp1_filled {
+        } else if self.tp1_filled || self.tp2_filled {
             self.qty + self.tp1_filled_qty
         } else {
             self.qty
@@ -211,9 +219,18 @@ impl OpenPosition {
         }
     }
 
+    pub fn format_partial_exit_reason(&self, base: &str) -> String {
+        match (self.tp1_filled, self.tp2_filled) {
+            (true, true) => format!("TP1+TP2+{base}"),
+            (true, false) => format!("TP1+{base}"),
+            (false, true) => format!("TP2+{base}"),
+            (false, false) => base.to_string(),
+        }
+    }
+
     pub fn expected_exit_px_for(&self, reason: &str, actual_exit_px: f64) -> f64 {
         let orig = self.effective_orig_qty().max(1e-12);
-        let q1 = if self.tp1_filled_qty > 0.0 {
+        let q1 = if self.tp1_filled_qty > 0.0 && !self.tp2_filled {
             self.tp1_filled_qty
         } else if self.tp1_qty > 0.0 {
             self.tp1_qty
@@ -225,6 +242,17 @@ impl OpenPosition {
         let q2 = (orig - q1).max(0.0);
         match reason {
             "SL" | "FILL_BAR_SL" if self.sl_px > 0.0 => self.sl_px,
+            "TP1+TP2+SL" if self.has_d_partial_tp2() && self.sl_px > 0.0 && self.tp_px > 0.0 && self.tp2_px > 0.0 => {
+                let qt1 = self.tp1_qty.max(0.0);
+                let qt2 = self.tp2_qty.max(0.0);
+                let qrem = (orig - qt1 - qt2).max(0.0);
+                (qt1 * self.tp_px + qt2 * self.tp2_px + qrem * self.sl_px) / orig
+            }
+            "TP2+SL" if self.has_d_partial_tp2() && self.sl_px > 0.0 && self.tp2_px > 0.0 => {
+                let qt2 = self.tp2_qty.max(0.0);
+                let qrem = (orig - qt2).max(0.0);
+                (qt2 * self.tp2_px + qrem * self.sl_px) / orig
+            }
             "TP1+SL" if self.has_partial_tp() && self.sl_px > 0.0 && self.tp_px > 0.0 => {
                 (q1 * self.tp_px + q2 * self.sl_px) / orig
             }

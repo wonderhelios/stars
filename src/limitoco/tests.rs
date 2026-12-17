@@ -339,6 +339,7 @@ mod tests {
             tp_order_id: None,
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -706,6 +707,7 @@ mod tests {
             tp_order_id: Some(2),
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -874,6 +876,7 @@ mod tests {
             tp_order_id: None,
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -976,6 +979,7 @@ mod tests {
             tp_order_id: None,
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -1235,6 +1239,7 @@ mod tests {
             tp_order_id: Some(2),
             tp2_order_id: Some(3),
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -1591,6 +1596,7 @@ mod tests {
             tp_order_id: Some(2),
             tp2_order_id: Some(3),
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -2125,6 +2131,7 @@ mod tests {
                 tp_order_id: Some(2),
                 tp2_order_id: None,
                 tp1_filled: false,
+                tp2_filled: false,
                 tp1_fill_px: 0.0,
                 tp1_filled_qty: 0.0,
                 partial_realized_pnl: 0.0,
@@ -2176,7 +2183,7 @@ mod tests {
         assert!((cfg.d_max_funding_bp - (-0.75)).abs() < 1e-12);
         assert!(cfg.d_only_8h_funding);
         assert_eq!(cfg.d_ema_exit_period, 18);
-        assert_eq!(cfg.d_ema_min_hold, 6);
+        assert_eq!(cfg.d_ema_min_hold, 3);
 
         // Build 380 1h bars: steady uptrend above EMA168, fresh 7d breakout on bar 360 with 3x volume
         let t0 = 1_750_000_000_000i64 - (1_750_000_000_000i64 % HOUR_MS);
@@ -2283,6 +2290,7 @@ mod tests {
                     tp_order_id: None,
                     tp2_order_id: None,
                     tp1_filled: false,
+                    tp2_filled: false,
                     tp1_fill_px: 0.0,
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,
@@ -2317,10 +2325,13 @@ mod tests {
         assert_eq!(dpos.sleeve, "D");
         assert!(dpos.is_ema_trailing());
         assert!(dpos.has_d_partial_tp());
-        assert_eq!(dpos.tp2_px, 0.0);
+        assert!(dpos.has_d_partial_tp2());
+        assert!(!dpos.has_ladder());
         assert!((dpos.tp1_frac - 0.30).abs() < 1e-12);
         let exp_tp1 = dpos.entry_px + 1.40 * (dpos.entry_px - dpos.sl_px);
+        let exp_tp2 = dpos.entry_px + 3.00 * (dpos.entry_px - dpos.sl_px);
         assert!((dpos.tp_px - exp_tp1).abs() < 1e-9);
+        assert!((dpos.tp2_px - exp_tp2).abs() < 1e-9);
         // Independent 0.5%R sizing ($50 on $10,000), NOT 0.8%R ($80)
         assert!((dpos.risk_usd - 50.0).abs() < 2.0, "expected ~50 risk_usd, got {}", dpos.risk_usd);
         assert_eq!(st.funnel.d_entered, 1);
@@ -2408,7 +2419,7 @@ mod tests {
         assert_eq!(woo.sleeve, "D");
         assert!(woo.is_ema_trailing());
         assert_eq!(woo.ema_exit_period, 18);
-        assert_eq!(woo.ema_min_hold, 6);
+        assert_eq!(woo.ema_min_hold, 3);
         assert_eq!(woo.sl_order_id, Some(2000001848188172));
         assert_eq!(woo.tp_order_id, None);
         assert!((woo.sl_pct - 12.657467).abs() < 1e-4);
@@ -2799,6 +2810,7 @@ mod tests {
             tp_order_id: Some(9002),
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -2998,6 +3010,7 @@ mod tests {
             tp_order_id: Some(102),
             tp2_order_id: None,
             tp1_filled: false,
+            tp2_filled: false,
             tp1_fill_px: 0.0,
             tp1_filled_qty: 0.0,
             partial_realized_pnl: 0.0,
@@ -3236,5 +3249,180 @@ mod tests {
         let live_sigs_bull = st_bull_live.scan_closed_bar_signals(bar_ts, &bars_bull, &fund_map, &cls_map, true);
         let d_sig_bull = live_sigs_bull.iter().find(|s| s.sleeve == "D").expect("live D signal in bull");
         assert!((d_sig_bull.risk_mult - 1.00).abs() < 1e-12);
+    }
+
+    #[test]
+    fn v362_sleeve_d_ema_min3h_and_partial_tp2_full_lifecycle() {
+        use super::live_exec::{classify_d_live_exit_reason, mark_live_d_tp2_filled, mark_live_tp1_filled};
+
+        // 1. Default & sanitize checks (`d_ema_min_hold=3`, `d_tp2_rr=3.0`, `d_tp2_frac=0.30`, cap sum<=0.85)
+        let mut cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live"}"#).unwrap();
+        cfg.sanitize();
+        assert_eq!(cfg.d_ema_min_hold, 3);
+        assert!((cfg.d_tp2_rr - 3.00).abs() < 1e-12);
+        assert!((cfg.d_tp2_frac - 0.30).abs() < 1e-12);
+        assert!(cfg.d_has_partial_tp());
+        assert!(cfg.d_has_partial_tp2());
+
+        let mut cfg_cap = cfg.clone();
+        cfg_cap.d_tp1_frac = 0.60;
+        cfg_cap.d_tp2_frac = 0.50;
+        cfg_cap.sanitize();
+        assert!(cfg_cap.d_tp1_frac + cfg_cap.d_tp2_frac <= 0.85 + 1e-12);
+        assert!((cfg_cap.d_tp2_frac - 0.25).abs() < 1e-12);
+
+        let mut cfg_off = cfg.clone();
+        cfg_off.d_tp2_rr = 0.0;
+        cfg_off.sanitize();
+        assert!(!cfg_off.d_has_partial_tp2());
+
+        // 2. One-time migration from V3.6.1 -> V3.6.2:
+        //    - Legacy `d_ema_min_hold == 6` migrates to 3; missing `d_tp2_rr`/`d_tp2_frac` default to 3.0/0.30
+        //    - Custom pre-V3.6.2 `d_ema_min_hold == 8` is preserved
+        //    - Post-V3.6.2 user-chosen `d_ema_min_hold == 6` is NOT overwritten
+        let tmp_dir = std::env::temp_dir().join(format!("stars_v362_mig_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_v361 = tmp_dir.join("v361_default.json");
+        let p_custom = tmp_dir.join("v361_custom.json");
+        let p_v362 = tmp_dir.join("v362_override.json");
+
+        let mut st_v361 = LimitOcoState::default();
+        st_v361.version = "v3.6.1-rust-abcd-ddown05-sl08-atp75".into();
+        st_v361.config.d_ema_min_hold = 6;
+        let mut raw_v361 = serde_json::to_value(&st_v361).unwrap();
+        raw_v361["config"].as_object_mut().unwrap().remove("d_tp2_rr");
+        raw_v361["config"].as_object_mut().unwrap().remove("d_tp2_frac");
+        std::fs::write(&p_v361, serde_json::to_vec(&raw_v361).unwrap()).unwrap();
+        let loaded_v361 = LimitOcoState::load(&p_v361);
+        assert_eq!(loaded_v361.version, crate::limitoco::ENGINE_VERSION);
+        assert_eq!(loaded_v361.config.d_ema_min_hold, 3);
+        assert!((loaded_v361.config.d_tp2_rr - 3.00).abs() < 1e-12);
+        assert!((loaded_v361.config.d_tp2_frac - 0.30).abs() < 1e-12);
+
+        let mut st_custom = st_v361.clone();
+        st_custom.config.d_ema_min_hold = 8;
+        st_custom.save(&p_custom).unwrap();
+        assert_eq!(LimitOcoState::load(&p_custom).config.d_ema_min_hold, 8);
+
+        let mut st_v362 = LimitOcoState::default();
+        st_v362.config.d_ema_min_hold = 6;
+        st_v362.save(&p_v362).unwrap();
+        assert_eq!(LimitOcoState::load(&p_v362).config.d_ema_min_hold, 6);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 3. Shadow Sleeve D full lifecycle: TP1 (30%@1.4R) -> TP2 (30%@3.0R) -> remaining 40% EMA18 exit
+        let mut sh = LimitOcoState::new_with_config(cfg.clone(), 1_760_000_000_000);
+        let start_cash = sh.cash;
+        // entry=100, sl=90 (1R=10), tp1=114 (+1.4R), tp2=130 (+3.0R), orig_qty=10 (risk=$100, tp1=3, tp2=3, tail=4)
+        let mut d_pos = OpenPosition {
+            sleeve: "D".into(),
+            symbol: "WLDUSDT".into(),
+            asset_class: "crypto".into(),
+            side: 1,
+            entry_ts: 1_760_000_000_000,
+            last_fund_ts: 1_760_000_000_000,
+            entry_px: 100.0,
+            mark_px: 100.0,
+            qty: 10.0,
+            orig_qty: 10.0,
+            notional: 1000.0,
+            risk_usd: 100.0,
+            sl_px: 90.0,
+            tp_px: 114.0,
+            tp2_px: 130.0,
+            tp1_frac: 0.30,
+            tp1_qty: 3.0,
+            tp2_qty: 3.0,
+            sl_pct: 10.0,
+            tp_pct: 14.0,
+            max_hold_bars: 168,
+            max_hold_hours: 168,
+            hold_bars: 3,
+            hold_hours: 3,
+            fee_usd: 0.8,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "test_v362".into(),
+            sl_order_id: Some(7001),
+            tp_order_id: Some(7002),
+            tp2_order_id: Some(7003),
+            tp1_filled: false,
+            tp2_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
+            ema_exit_px: 115.0,
+            ema_exit_period: 18,
+            ema_min_hold: 3,
+            is_live: false,
+        };
+        assert!(d_pos.is_ema_trailing());
+        assert!(d_pos.has_d_partial_tp());
+        assert!(d_pos.has_d_partial_tp2());
+        assert!(!d_pos.has_ladder(), "Sleeve D TP2 must NEVER be classified as Sleeve A full-exit ladder");
+
+        // TP1 fills: 3 @ 114 -> +$42 gross, rem qty = 7
+        sh.apply_shadow_tp1_fill(1_760_003_600_000, &mut d_pos);
+        assert!(d_pos.tp1_filled && !d_pos.tp2_filled);
+        assert!((d_pos.qty - 7.0).abs() < 1e-12);
+        assert!((d_pos.tp1_filled_qty - 3.0).abs() < 1e-12);
+        assert!((d_pos.partial_realized_pnl - 42.0).abs() < 1e-9);
+
+        // TP2 fills: 3 @ 130 -> +$90 gross, cumulative partial = +$132 gross, VWAP = (3*114+3*130)/6 = 122, rem qty = 4
+        sh.apply_shadow_d_tp2_fill(1_760_007_200_000, &mut d_pos);
+        assert!(d_pos.tp1_filled && d_pos.tp2_filled);
+        assert!((d_pos.sl_px - 90.0).abs() < 1e-12);
+        assert!((d_pos.qty - 4.0).abs() < 1e-12);
+        assert!((d_pos.tp1_filled_qty - 6.0).abs() < 1e-12);
+        assert!((d_pos.tp1_fill_px - 122.0).abs() < 1e-9);
+        assert!((d_pos.partial_realized_pnl - 132.0).abs() < 1e-9);
+
+        // Remaining 40% exits at 112 via EMA18 -> rem gross = 4*12 = +$48, total gross = +$180, VWAP = (6*122 + 4*112)/10 = 118.0
+        let rem_pnl = d_pos.qty * (112.0 - d_pos.entry_px);
+        let rem_fee = d_pos.qty * 112.0 * sh.config.time_exit_cost;
+        let (c_px, c_fee, c_pnl) = LimitOcoState::combine_exit_with_partial(&d_pos, 112.0, rem_fee, rem_pnl);
+        assert!((c_pnl - 180.0).abs() < 1e-9);
+        assert!((c_px - 118.0).abs() < 1e-9);
+        let reason = d_pos.format_partial_exit_reason("EMA18");
+        assert_eq!(reason, "TP1+TP2+EMA18");
+        sh.record_closed_trade(1_760_010_800_000, &d_pos, c_px, c_fee, c_pnl, &reason);
+        assert_eq!(sh.trades.len(), 1);
+        assert_eq!(sh.trades[0].reason, "TP1+TP2+EMA18");
+        // Verify cash never double-counted partial fills: cash delta == total gross - total exit fee
+        assert!(((sh.cash - start_cash) - (c_pnl - c_fee)).abs() < 1e-9);
+        // Expected exit px for TP1+TP2+SL: (3*114 + 3*130 + 4*90)/10 = 109.2
+        assert!((d_pos.expected_exit_px_for("TP1+TP2+SL", 109.0) - 109.2).abs() < 1e-9);
+
+        // 4. Live exit classification & idempotency of mark_live_tp1_filled + mark_live_d_tp2_filled
+        assert_eq!(classify_d_live_exit_reason(true, false, true, false, true), "TP1+TP2+SL");
+        assert_eq!(classify_d_live_exit_reason(true, false, false, true, true), "TP1+TP2+SL");
+        assert_eq!(classify_d_live_exit_reason(true, false, true, false, false), "TP1+TP2+MANUAL");
+        assert_eq!(classify_d_live_exit_reason(false, false, false, true, true), "TP2+SL");
+        assert_eq!(classify_d_live_exit_reason(false, true, false, false, true), "TP1+SL");
+        assert_eq!(classify_d_live_exit_reason(false, false, false, false, true), "SL");
+
+        let mut live_st = LimitOcoState::new_with_config(cfg, 1_760_000_000_000);
+        let mut lpos = d_pos;
+        lpos.is_live = true;
+        lpos.qty = 10.0;
+        lpos.tp1_filled = false;
+        lpos.tp2_filled = false;
+        lpos.tp1_filled_qty = 0.0;
+        lpos.tp1_fill_px = 0.0;
+        lpos.partial_realized_pnl = 0.0;
+        lpos.partial_exit_fee = 0.0;
+        mark_live_tp1_filled(&mut live_st, &mut lpos, 114.0, 3.0, 1_760_003_600_000);
+        mark_live_d_tp2_filled(&mut live_st, &mut lpos, 130.0, 3.0, 1_760_007_200_000);
+        let snap_pnl = lpos.partial_realized_pnl;
+        let snap_fee = live_st.total_fees;
+        // Calling again must be a strict no-op
+        mark_live_d_tp2_filled(&mut live_st, &mut lpos, 130.0, 3.0, 1_760_007_300_000);
+        assert!((lpos.partial_realized_pnl - snap_pnl).abs() < 1e-12);
+        assert!((live_st.total_fees - snap_fee).abs() < 1e-12);
+        assert!((lpos.tp1_filled_qty - 6.0).abs() < 1e-12);
+        assert!((lpos.tp1_fill_px - 122.0).abs() < 1e-9);
     }
 }

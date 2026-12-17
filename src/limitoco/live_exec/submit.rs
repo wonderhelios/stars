@@ -239,6 +239,7 @@ async fn submit_live_sleeve_d_entry(
                                 tp_order_id: None,
                                 tp2_order_id: None,
                                 tp1_filled: false,
+                                tp2_filled: false,
                                 tp1_fill_px: 0.0,
                                 tp1_filled_qty: 0.0,
                                 partial_realized_pnl: 0.0,
@@ -279,58 +280,123 @@ async fn submit_live_sleeve_d_entry(
                         }
                     };
 
-                    // Pure partial TP1 (V3.3 D_SKIM30@1.4R): placed ONLY AFTER hard Algo SL succeeds;
-                    // NEVER cancels or modifies the existing `closePosition=true` Algo SL.
-                    let (d_tp_id, d_tp_px, d_tp_pct, d_tp1_frac, d_tp1_qty, d_tp2_qty, d_tp_log) =
-                        if state.config.d_has_partial_tp() {
-                            let r_px = (fill_px - sl_px).max(1e-12);
-                            let (tp1_px, tp1_str) = round_price(
-                                fill_px + state.config.d_tp1_rr * r_px,
-                                flt,
-                                RoundMode::Nearest,
+                    // Pure partial TP1 (V3.3 30%@1.4R) + optional pure partial TP2 (V3.6.2 30%@3.0R):
+                    // placed ONLY AFTER hard Algo SL succeeds; NEVER cancels or modifies the existing `closePosition=true` Algo SL.
+                    let (
+                        d_tp_id,
+                        d_tp2_id,
+                        d_tp_px,
+                        d_tp2_px,
+                        d_tp_pct,
+                        d_tp1_frac,
+                        d_tp1_qty,
+                        d_tp2_qty,
+                        d_tp_log,
+                    ) = if state.config.d_has_partial_tp() {
+                        let r_px = (fill_px - sl_px).max(1e-12);
+                        let (tp1_px, tp1_str) = round_price(
+                            fill_px + state.config.d_tp1_rr * r_px,
+                            flt,
+                            RoundMode::Nearest,
+                        );
+                        let (q1, q1_str) = round_qty_floor(fill_qty * state.config.d_tp1_frac, flt);
+                        let (q_after_1, _) = round_qty_floor((fill_qty - q1).max(0.0), flt);
+                        let min_q = flt.min_qty.max(flt.step_size);
+                        let notional_ok = flt.min_notional <= 0.0
+                            || (q1 * tp1_px >= flt.min_notional && q_after_1 * fill_px >= flt.min_notional);
+                        if tp1_px > fill_px * 1.0005 && q1 >= min_q && q_after_1 >= min_q && notional_ok {
+                            let tp1_oid = make_client_oid("tp1", &sig.sleeve, &sym, ts_ms + 3);
+                            let id1 = match binance.place_tp_limit_reduce(&sym, 1, &q1_str, &tp1_str, &tp1_oid).await {
+                                Ok(o) => Some(o.order_id),
+                                Err(e) => {
+                                    warn!("挂策略 D 实盘 TP1 {sym} 失败（原硬止损与 EMA18 照常生效，下轮对账重试）: {e}");
+                                    None
+                                }
+                            };
+                            let tp_pct = (tp1_px - fill_px) / fill_px.max(1e-12) * 100.0;
+                            let mut note = format!(
+                                " · TP1 {} ({} / {:.0}%@{:.1}R)",
+                                tp1_str,
+                                q1_str,
+                                state.config.d_tp1_frac * 100.0,
+                                state.config.d_tp1_rr
                             );
-                            let (q1, q1_str) = round_qty_floor(fill_qty * state.config.d_tp1_frac, flt);
-                            let (q2, _) = round_qty_floor((fill_qty - q1).max(0.0), flt);
-                            let min_q = flt.min_qty.max(flt.step_size);
-                            let notional_ok = flt.min_notional <= 0.0
-                                || (q1 * tp1_px >= flt.min_notional && q2 * fill_px >= flt.min_notional);
-                            if tp1_px > fill_px * 1.0005 && q1 >= min_q && q2 >= min_q && notional_ok {
-                                let tp1_oid = make_client_oid("tp1", &sig.sleeve, &sym, ts_ms + 3);
-                                let id1 = match binance.place_tp_limit_reduce(&sym, 1, &q1_str, &tp1_str, &tp1_oid).await {
-                                    Ok(o) => Some(o.order_id),
-                                    Err(e) => {
-                                        warn!("挂策略 D 实盘 TP1 {sym} 失败（原硬止损与 EMA18 照常生效，下轮对账重试）: {e}");
-                                        None
-                                    }
-                                };
-                                let tp_pct = (tp1_px - fill_px) / fill_px.max(1e-12) * 100.0;
-                                let note = format!(
-                                    " · TP1 {} ({} / {:.0}%@{:.1}R)",
-                                    tp1_str,
-                                    q1_str,
-                                    state.config.d_tp1_frac * 100.0,
-                                    state.config.d_tp1_rr
+
+                            // V3.6.2 optional second pure partial TP2 (30%@3.0R), leaving tail for EMA18.
+                            let (id2, tp2_px_out, tp2_qty_out) = if state.config.d_has_partial_tp2() {
+                                let (tp2_px, tp2_str) = round_price(
+                                    fill_px + state.config.d_tp2_rr * r_px,
+                                    flt,
+                                    RoundMode::Nearest,
                                 );
-                                (id1, tp1_px, tp_pct, state.config.d_tp1_frac, q1, q2, note)
+                                let (q2, q2_str) = round_qty_floor(fill_qty * state.config.d_tp2_frac, flt);
+                                let (q_tail, _) = round_qty_floor((fill_qty - q1 - q2).max(0.0), flt);
+                                let tp2_notional_ok = flt.min_notional <= 0.0
+                                    || (q2 * tp2_px >= flt.min_notional && q_tail * fill_px >= flt.min_notional);
+                                if tp2_px > tp1_px + 1e-12
+                                    && tp2_str != tp1_str
+                                    && q2 >= min_q
+                                    && q_tail >= min_q
+                                    && tp2_notional_ok
+                                {
+                                    let tp2_oid = make_client_oid("tp2", &sig.sleeve, &sym, ts_ms + 4);
+                                    let placed_id2 = match binance
+                                        .place_tp_limit_reduce(&sym, 1, &q2_str, &tp2_str, &tp2_oid)
+                                        .await
+                                    {
+                                        Ok(o) => Some(o.order_id),
+                                        Err(e) => {
+                                            warn!("挂策略 D 实盘 TP2 {sym} 失败（原硬止损与 EMA18 照常生效，下轮对账重试）: {e}");
+                                            None
+                                        }
+                                    };
+                                    note.push_str(&format!(
+                                        " + TP2 {} ({} / {:.0}%@{:.1}R)",
+                                        tp2_str,
+                                        q2_str,
+                                        state.config.d_tp2_frac * 100.0,
+                                        state.config.d_tp2_rr
+                                    ));
+                                    (placed_id2, tp2_px, q2)
+                                } else {
+                                    state.log_event(
+                                        ts_ms,
+                                        "INFO",
+                                        &sym,
+                                        &sig.sleeve,
+                                        format!(
+                                            "[{}] {} 策略 D {:.0}% TP2 低于币安最小名义/步长，自动退化为 TP1 + EMA{} 追踪",
+                                            sig.sleeve,
+                                            sym,
+                                            state.config.d_tp2_frac * 100.0,
+                                            state.config.d_ema_exit_period
+                                        ),
+                                    );
+                                    (None, 0.0, q_after_1)
+                                }
                             } else {
-                                state.log_event(
-                                    ts_ms,
-                                    "INFO",
-                                    &sym,
-                                    &sig.sleeve,
-                                    format!(
-                                        "[{}] {} 策略 D {:.0}% TP1 低于币安最小名义/步长，自动退化为纯 EMA{} 追踪",
-                                        sig.sleeve,
-                                        sym,
-                                        state.config.d_tp1_frac * 100.0,
-                                        state.config.d_ema_exit_period
-                                    ),
-                                );
-                                (None, 0.0, 0.0, 1.0, fill_qty, 0.0, String::new())
-                            }
+                                (None, 0.0, q_after_1)
+                            };
+                            (id1, id2, tp1_px, tp2_px_out, tp_pct, state.config.d_tp1_frac, q1, tp2_qty_out, note)
                         } else {
-                            (None, 0.0, 0.0, 1.0, fill_qty, 0.0, String::new())
-                        };
+                            state.log_event(
+                                ts_ms,
+                                "INFO",
+                                &sym,
+                                &sig.sleeve,
+                                format!(
+                                    "[{}] {} 策略 D {:.0}% TP1 低于币安最小名义/步长，自动退化为纯 EMA{} 追踪",
+                                    sig.sleeve,
+                                    sym,
+                                    state.config.d_tp1_frac * 100.0,
+                                    state.config.d_ema_exit_period
+                                ),
+                            );
+                            (None, None, 0.0, 0.0, 0.0, 1.0, fill_qty, 0.0, String::new())
+                        }
+                    } else {
+                        (None, None, 0.0, 0.0, 0.0, 1.0, fill_qty, 0.0, String::new())
+                    };
 
                     *d_gross += fill_notional;
                     *d_open += 1;
@@ -371,7 +437,7 @@ async fn submit_live_sleeve_d_entry(
                             risk_usd: act_risk_usd,
                             sl_px,
                             tp_px: d_tp_px,
-                            tp2_px: 0.0,
+                            tp2_px: d_tp2_px,
                             tp1_frac: d_tp1_frac,
                             tp1_qty: d_tp1_qty,
                             tp2_qty: d_tp2_qty,
@@ -389,8 +455,9 @@ async fn submit_live_sleeve_d_entry(
                             reason: sig.reason,
                             sl_order_id: sl_id,
                             tp_order_id: d_tp_id,
-                            tp2_order_id: None,
+                            tp2_order_id: d_tp2_id,
                             tp1_filled: false,
+                            tp2_filled: false,
                             tp1_fill_px: 0.0,
                             tp1_filled_qty: 0.0,
                             partial_realized_pnl: 0.0,

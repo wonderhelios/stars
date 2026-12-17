@@ -48,23 +48,28 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
           const barCol = prog >= 0 ? "var(--pos)" : "var(--neg)";
           const isEmaTrail = p.sleeve === "D" || (Number(p.ema_exit_period) || 0) > 0;
           const emaPeriod = Number(p.ema_exit_period) || Number(cfg.d_ema_exit_period) || 18;
-          const emaMinHold = Number(p.ema_min_hold) || Number(cfg.d_ema_min_hold) || 6;
+          const emaMinHold = Number(p.ema_min_hold) || Number(cfg.d_ema_min_hold) || 3;
           const emaPx = Number(p.ema_exit_px) || 0;
           const tpPx = Number(p.tp_px) || 0;
           const tp2Px = Number(p.tp2_px) || 0;
           const hasDPartialTp = isEmaTrail && tpPx > 0 && (Number(p.tp1_frac) || 1) > 0.05 && (Number(p.tp1_frac) || 1) < 0.95;
+          const hasDPartialTp2 = hasDPartialTp && tp2Px > tpPx + 1e-12 && (Number(p.tp2_qty) || 0) > 0;
           const hasLadder = !isEmaTrail && tp2Px > 0 && Math.abs(tp2Px - tpPx) > 1e-12;
           const tp1Done = !!p.tp1_filled;
+          const tp2Done = !!p.tp2_filled;
+          const dTpTag = hasDPartialTp2
+            ? (tp1Done && tp2Done
+              ? `TP1✓+TP2✓+EMA${emaPeriod}`
+              : tp1Done
+                ? (p.is_live && !p.tp2_order_id ? `TP1✓+TP2补挂中+EMA${emaPeriod}` : `TP1✓+TP2+EMA${emaPeriod}`)
+                : (p.is_live && (!p.tp_order_id || !p.tp2_order_id) ? `TP1/TP2补挂中+EMA${emaPeriod}` : `TP1+TP2+EMA${emaPeriod}`))
+            : hasDPartialTp
+              ? (tp1Done
+                ? `TP1✓+EMA${emaPeriod}`
+                : (p.is_live && !p.tp_order_id ? `TP1补挂中+EMA${emaPeriod}` : `TP1+EMA${emaPeriod}`))
+              : `EMA${emaPeriod}`;
           const ocoTag = isEmaTrail
-            ? (p.is_live
-              ? (p.sl_order_id
-                ? (hasDPartialTp
-                  ? (tp1Done
-                    ? `Algo SL · TP1✓+EMA${emaPeriod}`
-                    : (p.tp_order_id ? `Algo SL · TP1+EMA${emaPeriod}` : `Algo SL · TP1补挂中+EMA${emaPeriod}`))
-                  : `Algo SL · EMA${emaPeriod}`)
-                : "止损补挂中")
-              : (hasDPartialTp ? (tp1Done ? `影子 · TP1✓+EMA${emaPeriod}` : `影子 · TP1+EMA${emaPeriod}`) : `影子 · EMA${emaPeriod}`))
+            ? (p.is_live ? (p.sl_order_id ? `Algo SL · ${dTpTag}` : "止损补挂中") : `影子 · ${dTpTag}`)
             : p.is_live
               ? (p.sl_order_id ? (hasLadder ? (tp1Done ? "TP1已成 · 冲TP2" : "阶梯 OCO") : "OCO 已保护") : "止损补挂中")
               : (hasLadder ? (tp1Done ? "影子 · TP1已成" : "影子阶梯") : "影子 OCO");
@@ -100,11 +105,17 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
           const slR = slNet / riskBase;
           const tpR = tpNet / riskBase;
           const rightPxLabel = isEmaTrail
-            ? (hasDPartialTp
-              ? (tp1Done
-                ? `EMA${emaPeriod} ${emaPx > 0 ? fmtPx(emaPx) : "追踪"} (TP1✓)`
-                : `TP1 ${fmtPx(tpPx)} / EMA${emaPeriod}${emaPx > 0 ? ` ${fmtPx(emaPx)}` : ""}`)
-              : (emaPx > 0 ? `EMA${emaPeriod} ${fmtPx(emaPx)}` : `EMA${emaPeriod} 追踪`))
+            ? (hasDPartialTp2
+              ? (tp1Done && tp2Done
+                ? `EMA${emaPeriod} ${emaPx > 0 ? fmtPx(emaPx) : "追踪"} (TP1✓TP2✓)`
+                : tp1Done
+                  ? `TP2 ${fmtPx(tp2Px)} / EMA${emaPeriod}${emaPx > 0 ? ` ${fmtPx(emaPx)}` : ""} (TP1✓)`
+                  : `TP1 ${fmtPx(tpPx)} · TP2 ${fmtPx(tp2Px)} / EMA${emaPeriod}`)
+              : hasDPartialTp
+                ? (tp1Done
+                  ? `EMA${emaPeriod} ${emaPx > 0 ? fmtPx(emaPx) : "追踪"} (TP1✓)`
+                  : `TP1 ${fmtPx(tpPx)} / EMA${emaPeriod}${emaPx > 0 ? ` ${fmtPx(emaPx)}` : ""}`)
+                : (emaPx > 0 ? `EMA${emaPeriod} ${fmtPx(emaPx)}` : `EMA${emaPeriod} 追踪`))
             : hasLadder
               ? (tp1Done ? `TP2 ${fmtPx(tp2Px)} (TP1✓)` : `TP1 ${fmtPx(tpPx)} / TP2 ${fmtPx(tp2Px)}`)
               : `TP ${fmtPx(tpPx)}`;

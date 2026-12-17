@@ -288,7 +288,30 @@ pub(in crate::limitoco) fn classify_live_exit_reason(
     }
 }
 
-/// Record a confirmed live TP1 tranche fill on an open ladder position (idempotent).
+/// Determine the final exit reason when a live Sleeve D EMA-trailing position has closed to flat.
+/// Unlike Sleeve A's full-exit ladder, neither TP1 nor TP2 closes 100% of a Sleeve D position.
+pub(in crate::limitoco) fn classify_d_live_exit_reason(
+    tp1_filled_before: bool,
+    tp1_filled_now: bool,
+    tp2_filled_before: bool,
+    tp2_filled_now: bool,
+    sl_triggered_now: bool,
+) -> &'static str {
+    let tp1_done = tp1_filled_before || tp1_filled_now;
+    let tp2_done = tp2_filled_before || tp2_filled_now;
+    match (sl_triggered_now, tp1_done, tp2_done) {
+        (true, true, true) => "TP1+TP2+SL",
+        (true, true, false) => "TP1+SL",
+        (true, false, true) => "TP2+SL",
+        (true, false, false) => "SL",
+        (false, true, true) => "TP1+TP2+MANUAL",
+        (false, true, false) => "TP1+MANUAL",
+        (false, false, true) => "TP2+MANUAL",
+        (false, false, false) => "MANUAL",
+    }
+}
+
+/// Record a confirmed live TP1 tranche fill on an open ladder or Sleeve D position (idempotent).
 pub(in crate::limitoco) fn mark_live_tp1_filled(
     state: &mut LimitOcoState,
     pos: &mut OpenPosition,
@@ -303,9 +326,15 @@ pub(in crate::limitoco) fn mark_live_tp1_filled(
     let qty = if fill_qty > 0.0 { fill_qty } else { pos.tp1_qty };
     let pnl1 = qty * if pos.side == 1 { px - pos.entry_px } else { pos.entry_px - px };
     let fee1 = qty * px * state.config.maker_fee;
+    let prev_q = pos.tp1_filled_qty.max(0.0);
+    let new_q = prev_q + qty;
     pos.tp1_filled = true;
-    pos.tp1_fill_px = px;
-    pos.tp1_filled_qty = qty;
+    pos.tp1_fill_px = if new_q > 1e-12 {
+        (prev_q * pos.tp1_fill_px + qty * px) / new_q
+    } else {
+        px
+    };
+    pos.tp1_filled_qty = new_q;
     pos.partial_realized_pnl += pnl1;
     pos.partial_exit_fee += fee1;
     pos.tp_order_id = None;
@@ -316,7 +345,14 @@ pub(in crate::limitoco) fn mark_live_tp1_filled(
     let net1 = pnl1 - fee1;
     let r1 = net1 / pos.risk_usd.max(1e-9);
     let tail_desc = if pos.is_ema_trailing() {
-        format!("余仓继续由 EMA{} 追踪出场（原硬止损保持不变）", pos.ema_exit_period)
+        if pos.has_d_partial_tp2() && !pos.tp2_filled {
+            format!(
+                "余仓继续冲刺 TP2 {:.6} / EMA{} 追踪出场（原硬止损保持不变）",
+                pos.tp2_px, pos.ema_exit_period
+            )
+        } else {
+            format!("余仓继续由 EMA{} 追踪出场（原硬止损保持不变）", pos.ema_exit_period)
+        }
     } else {
         format!("余仓保留冲刺 TP2 {:.6}", pos.tp2_px)
     };
@@ -335,6 +371,59 @@ pub(in crate::limitoco) fn mark_live_tp1_filled(
             net1,
             r1,
             tail_desc
+        ),
+    );
+}
+
+/// Record a confirmed live Sleeve D pure partial TP2 tranche fill (V3.6.2, idempotent).
+/// Leaves the remaining EMA-trailing tail + untouched `closePosition=true` Algo SL intact.
+pub(in crate::limitoco) fn mark_live_d_tp2_filled(
+    state: &mut LimitOcoState,
+    pos: &mut OpenPosition,
+    fill_px: f64,
+    fill_qty: f64,
+    ts_ms: i64,
+) {
+    if pos.tp2_filled {
+        return;
+    }
+    let px = if fill_px > 0.0 { fill_px } else { pos.tp2_px };
+    let qty = if fill_qty > 0.0 { fill_qty } else { pos.tp2_qty };
+    let pnl2 = qty * if pos.side == 1 { px - pos.entry_px } else { pos.entry_px - px };
+    let fee2 = qty * px * state.config.maker_fee;
+    let prev_q = pos.tp1_filled_qty.max(0.0);
+    let new_q = prev_q + qty;
+    pos.tp2_filled = true;
+    pos.tp1_fill_px = if new_q > 1e-12 {
+        (prev_q * pos.tp1_fill_px + qty * px) / new_q
+    } else {
+        px
+    };
+    pos.tp1_filled_qty = new_q;
+    pos.partial_realized_pnl += pnl2;
+    pos.partial_exit_fee += fee2;
+    pos.tp2_order_id = None;
+    state.total_fees += fee2;
+
+    let orig = pos.effective_orig_qty().max(1e-12);
+    let side_cn = if pos.side == 1 { "做多" } else { "做空" };
+    let net2 = pnl2 - fee2;
+    let r2 = net2 / pos.risk_usd.max(1e-9);
+    state.log_event(
+        ts_ms,
+        "TP2",
+        &pos.symbol,
+        &pos.sleeve,
+        format!(
+            "[{}] {} 实盘{} TP2 成交 {:.0}% @ {:.6} · 落袋 {:+.2} USDT ({:+.2}R)，余仓继续由 EMA{} 追踪出场（原硬止损保持不变）",
+            pos.sleeve,
+            pos.symbol,
+            side_cn,
+            (qty / orig) * 100.0,
+            px,
+            net2,
+            r2,
+            pos.ema_exit_period
         ),
     );
 }

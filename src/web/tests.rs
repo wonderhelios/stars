@@ -124,7 +124,7 @@ mod web_tests {
                     .uri("/api/limitoco/config")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
-                        serde_json::json!({
+                        r#"{
                             "risk_tier": "1.5x",
                             "capital": 25000.0,
                             "daily_loss_limit_r": 6.0,
@@ -160,12 +160,14 @@ mod web_tests {
                             "b_btc_3h_evac_pct": 0.028,
                             "d_tp1_rr": 1.4,
                             "d_tp1_frac": 0.30,
+                            "d_tp2_rr": 3.0,
+                            "d_tp2_frac": 0.30,
                             "d_top_n_liquid": 150,
                             "d_max_funding_bp": -0.75,
                             "d_ema_exit_period": 18,
+                            "d_ema_min_hold": 3,
                             "max_total_positions": 6
-                        })
-                        .to_string(),
+                        }"#,
                     ))
                     .unwrap(),
             )
@@ -207,10 +209,13 @@ mod web_tests {
         assert_eq!(sv["config"]["b_btc_3h_evac_pct"], 0.028);
         assert_eq!(sv["config"]["d_tp1_rr"], 1.4);
         assert_eq!(sv["config"]["d_tp1_frac"], 0.3);
+        assert_eq!(sv["config"]["d_tp2_rr"], 3.0);
+        assert_eq!(sv["config"]["d_tp2_frac"], 0.3);
         assert!(sv["config"]["a_risk_per_trade"].is_null());
         assert_eq!(sv["config"]["d_top_n_liquid"], 150);
         assert_eq!(sv["config"]["d_max_funding_bp"], -0.75);
         assert_eq!(sv["config"]["d_ema_exit_period"], 18);
+        assert_eq!(sv["config"]["d_ema_min_hold"], 3);
 
         let flat = app
             .clone()
@@ -362,6 +367,7 @@ mod web_tests {
                     tp_order_id: None,
                     tp2_order_id: None,
                     tp1_filled: false,
+                    tp2_filled: false,
                     tp1_fill_px: 0.0,
                     tp1_filled_qty: 0.0,
                     partial_realized_pnl: 0.0,

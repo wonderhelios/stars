@@ -138,18 +138,24 @@ impl LimitOcoState {
                 let pnl_p = pos.qty * if pos.side == 1 { fill_px - pos.entry_px } else { pos.entry_px - fill_px };
                 let fee = pos.qty * fill_px * self.config.sl_cost;
                 let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, fill_px, fee, pnl_p);
-                let reason = if pos.tp1_filled { "TP1+SL" } else { "SL" };
-                self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, reason);
+                let reason = pos.format_partial_exit_reason("SL");
+                self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, &reason);
                 continue;
             }
 
-            // 1b. Sleeve D pure partial TP1 (optional, NO SL move) + EMA trend-trailing exit OR Maker TP (Sleeves A / B / C)
+            // 1b. Sleeve D pure partial TP1/TP2 (optional, NO SL move) + EMA trend-trailing exit OR Maker TP (Sleeves A / B / C)
             if pos.is_ema_trailing() {
                 if pos.has_d_partial_tp()
                     && !pos.tp1_filled
                     && b.high >= pos.tp_px * (1.0 + self.config.tp_pen)
                 {
                     self.apply_shadow_tp1_fill(bar_close_ms, &mut pos);
+                }
+                if pos.has_d_partial_tp2()
+                    && !pos.tp2_filled
+                    && b.high >= pos.tp2_px * (1.0 + self.config.tp_pen)
+                {
+                    self.apply_shadow_d_tp2_fill(bar_close_ms, &mut pos);
                 }
                 let closes: Vec<f64> = s_bars[..=(*idx)].iter().map(|x| x.close).collect();
                 let ema_val = ema_vec(&closes, pos.ema_exit_period)[*idx];
@@ -158,11 +164,7 @@ impl LimitOcoState {
                     let pnl_p = pos.qty * (b.close - pos.entry_px);
                     let fee = pos.qty * b.close * self.config.time_exit_cost;
                     let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, b.close, fee, pnl_p);
-                    let reason = if pos.tp1_filled {
-                        format!("TP1+EMA{}", pos.ema_exit_period)
-                    } else {
-                        format!("EMA{}", pos.ema_exit_period)
-                    };
+                    let reason = pos.format_partial_exit_reason(&format!("EMA{}", pos.ema_exit_period));
                     self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, &reason);
                     continue;
                 }
@@ -198,8 +200,8 @@ impl LimitOcoState {
                 let pnl_p = pos.qty * if pos.side == 1 { b.close - pos.entry_px } else { pos.entry_px - b.close };
                 let fee = pos.qty * b.close * self.config.time_exit_cost;
                 let (c_px, c_fee, c_pnl) = Self::combine_exit_with_partial(&pos, b.close, fee, pnl_p);
-                let reason = if pos.tp1_filled { "TP1+TIME" } else { "TIME" };
-                self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, reason);
+                let reason = pos.format_partial_exit_reason("TIME");
+                self.record_closed_trade(bar_close_ms, &pos, c_px, c_fee, c_pnl, &reason);
                 continue;
             }
 
@@ -519,15 +521,22 @@ impl LimitOcoState {
                     d_open += 1;
                     self.funnel.d_entered += 1;
 
-                    let (d_tp_px, d_tp_pct, d_tp1_frac, d_tp1_qty, d_tp2_qty) = if self.config.d_has_partial_tp() {
-                        let r_px = (entry_px - sl_px).max(1e-12);
-                        let tp1 = entry_px + self.config.d_tp1_rr * r_px;
-                        let q1 = qty * self.config.d_tp1_frac;
-                        let q2 = (qty - q1).max(0.0);
-                        (tp1, (tp1 - entry_px) / entry_px * 100.0, self.config.d_tp1_frac, q1, q2)
-                    } else {
-                        (0.0, 0.0, 1.0, qty, 0.0)
-                    };
+                    let (d_tp_px, d_tp2_px, d_tp_pct, d_tp1_frac, d_tp1_qty, d_tp2_qty) =
+                        if self.config.d_has_partial_tp() {
+                            let r_px = (entry_px - sl_px).max(1e-12);
+                            let tp1 = entry_px + self.config.d_tp1_rr * r_px;
+                            let q1 = qty * self.config.d_tp1_frac;
+                            if self.config.d_has_partial_tp2() {
+                                let tp2 = entry_px + self.config.d_tp2_rr * r_px;
+                                let q2 = qty * self.config.d_tp2_frac;
+                                (tp1, tp2, (tp1 - entry_px) / entry_px * 100.0, self.config.d_tp1_frac, q1, q2)
+                            } else {
+                                let q_rem = (qty - q1).max(0.0);
+                                (tp1, 0.0, (tp1 - entry_px) / entry_px * 100.0, self.config.d_tp1_frac, q1, q_rem)
+                            }
+                        } else {
+                            (0.0, 0.0, 0.0, 1.0, qty, 0.0)
+                        };
 
                     let pos_obj = OpenPosition {
                         sleeve: "D".into(),
@@ -544,7 +553,7 @@ impl LimitOcoState {
                         risk_usd: notional * sl_dist,
                         sl_px,
                         tp_px: d_tp_px,
-                        tp2_px: 0.0,
+                        tp2_px: d_tp2_px,
                         tp1_frac: d_tp1_frac,
                         tp1_qty: d_tp1_qty,
                         tp2_qty: d_tp2_qty,
@@ -564,6 +573,7 @@ impl LimitOcoState {
                         tp_order_id: None,
                         tp2_order_id: None,
                         tp1_filled: false,
+                        tp2_filled: false,
                         tp1_fill_px: 0.0,
                         tp1_filled_qty: 0.0,
                         partial_realized_pnl: 0.0,
@@ -573,7 +583,17 @@ impl LimitOcoState {
                         ema_min_hold: self.config.d_ema_min_hold,
                         is_live: false,
                     };
-                    let tp1_note = if d_tp_px > 0.0 {
+                    let tp1_note = if d_tp_px > 0.0 && d_tp2_px > d_tp_px {
+                        format!(
+                            " · TP1 {:.6} ({:.0}%@{:.1}R) + TP2 {:.6} ({:.0}%@{:.1}R)",
+                            d_tp_px,
+                            d_tp1_frac * 100.0,
+                            self.config.d_tp1_rr,
+                            d_tp2_px,
+                            self.config.d_tp2_frac * 100.0,
+                            self.config.d_tp2_rr
+                        )
+                    } else if d_tp_px > 0.0 {
                         format!(
                             " · TP1 {:.6} ({:.0}%@{:.1}R)",
                             d_tp_px,

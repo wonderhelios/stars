@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 86_400_000;
 pub const STRATEGY_ID: &str = "binance_limit_oco_ab_v2_ultrawr";
-pub const ENGINE_VERSION: &str = "v3.6.1-rust-abcd-ddown05-sl08-atp75";
+pub const ENGINE_VERSION: &str = "v3.6.2-rust-abcd-d3h-d3030";
 pub(crate) const FAPI_BASE_DEFAULT: &str = "https://fapi.binance.com";
 pub(crate) const MAX_BARS_CACHE: usize = 700;
 pub(crate) const COLD_FETCH_LIMIT: usize = 650;
