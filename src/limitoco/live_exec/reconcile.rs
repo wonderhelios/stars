@@ -888,7 +888,7 @@ pub(super) async fn reconcile_live(
             .count();
         let slv_max = state.config.max_pos_for(&pend.sleeve);
         let slv_ss_max = state.config.max_same_side_for(&pend.sleeve, pend.side);
-        let abc_open = state.positions.values().filter(|p| p.sleeve != "D").count();
+        let abc_open = state.positions.values().filter(|p| p.is_abc_pool()).count();
         state.log_event(
             ts_ms,
             "INFO",
@@ -944,7 +944,7 @@ pub(in crate::limitoco) fn plan_live_pending_slot(
 ) -> std::result::Result<Option<String>, ()> {
     let slv_max = state.config.max_pos_for(sleeve);
     let slv_ss_max = state.config.max_same_side_for(sleeve, side);
-    let abc_open = state.positions.values().filter(|p| p.sleeve != "D").count();
+    let abc_open = state.positions.values().filter(|p| p.is_abc_pool()).count();
     let free_total = state.config.max_total_positions.saturating_sub(abc_open);
     let slv_open = state.positions.values().filter(|p| p.sleeve == sleeve).count();
     let slv_same_open = state
@@ -1010,7 +1010,7 @@ pub(in crate::limitoco) fn plan_live_pending_slot(
 /// (keeping the highest-score resting orders).
 pub(in crate::limitoco) fn excess_live_pending_to_cancel(state: &LimitOcoState) -> Vec<String> {
     let mut to_cancel = Vec::new();
-    let abc_open = state.positions.values().filter(|p| p.sleeve != "D").count();
+    let abc_open = state.positions.values().filter(|p| p.is_abc_pool()).count();
     let free_total = state.config.max_total_positions.saturating_sub(abc_open);
     if free_total == 0 {
         return state.pending.keys().cloned().collect();

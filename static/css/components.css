@@ -379,6 +379,7 @@
 .pill.blue { background: var(--blue-bg); color: var(--blue); }
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.purple { background: var(--purple-bg); color: var(--purple); }
+.pill.cyan { background: var(--cyan-bg); color: var(--cyan); }
 
 /* ===== Row 3: Apple Porcelain Activity & Positions Card ===== */
 .ap-bar-head {
@@ -445,6 +446,7 @@
 .ap-avatar.b { background: var(--blue-bg); color: var(--blue); }
 .ap-avatar.c { background: var(--pos-bg); color: var(--pos); }
 .ap-avatar.d { background: var(--purple-bg); color: var(--purple); }
+.ap-avatar.e { background: var(--cyan-bg); color: var(--cyan); }
 
 .ap-coin-title {
   display: flex;

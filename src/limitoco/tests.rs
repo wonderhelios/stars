@@ -3636,4 +3636,246 @@ mod tests {
             "live signal scan must emit zero Sleeve B orders in the same hour B_V_EXIT fired"
         );
     }
+
+    #[test]
+    fn v37_sleeve_e_new_listing_fc1_fc2_causal_and_independent_slots() {
+        let t0 = 1_780_000_000_000_i64; // exact hour boundary
+        let t0_snapped = (t0 / HOUR_MS) * HOUR_MS;
+
+        // Build 25 hours of BTC + two new-listing altcoins (age = 25h at idx = 24):
+        // - VCUNLOCKUSDT: has Binance Spot, settled funding +1.0bp (< bar_close), breaks below 18h low -> FC1 Short (-1)
+        // - SQUEEZEUSDT: Perp-Only (no Spot), settled funding -15.0bp (< bar_close), breaks above 12h high -> FC2 Long (+1)
+        let mut btc_bars = Vec::new();
+        let mut vc_bars = Vec::new();
+        let mut sq_bars = Vec::new();
+        for k in 0..25 {
+            let ts = t0_snapped + (k as i64) * HOUR_MS;
+            btc_bars.push(Bar1h {
+                open_time_ms: ts,
+                open: 80_000.0,
+                high: 80_400.0,
+                low: 79_600.0,
+                close: 80_000.0,
+                volume: 1_000.0,
+                quote_volume: 80_000_000.0,
+            });
+            let vc_cl = if k == 24 { 9.50 } else { 10.00 };
+            let vc_lo = if k == 24 { 9.45 } else { 9.80 };
+            vc_bars.push(Bar1h {
+                open_time_ms: ts,
+                open: 10.00,
+                high: 10.20,
+                low: vc_lo,
+                close: vc_cl,
+                volume: 80_000.0,
+                quote_volume: 800_000.0, // 12h sum = $9.6M >= $5M
+            });
+            let sq_cl = if k == 24 { 2.15 } else { 2.00 };
+            let sq_hi = if k == 24 { 2.18 } else { 2.05 };
+            sq_bars.push(Bar1h {
+                open_time_ms: ts,
+                open: 2.00,
+                high: sq_hi,
+                low: 1.95,
+                close: sq_cl,
+                volume: 350_000.0,
+                quote_volume: 700_000.0, // 12h sum = $8.4M >= $5M
+            });
+        }
+
+        let cfg = LimitOcoConfig::default();
+        assert!(cfg.enabled_e && cfg.e_fc1_enabled && cfg.e_fc2_enabled && !cfg.e_shadow_only);
+        assert_eq!(cfg.sleeve_e_max_pos, 3);
+        assert!((cfg.e_risk_per_trade - 0.005).abs() < 1e-12);
+
+        let bar24_open = t0_snapped + 24 * HOUR_MS;
+        let bar24_close = bar24_open + HOUR_MS;
+
+        // Strict `< bar_close` causality check: funding stamped AT `bar24_close` must NOT be visible at idx=24!
+        let future_only_fund = vec![(bar24_close, 0.0005)];
+        let vc_ind_f = compute_indicators(&vc_bars, &future_only_fund, cfg.split_jump_pct, cfg.split_block_hours);
+        let (sig_future, tag_future) = detect_sleeve_e(
+            "VCUNLOCKUSDT",
+            "crypto",
+            t0_snapped,
+            true,
+            &vc_bars,
+            &vc_ind_f,
+            &future_only_fund,
+            24,
+            &cfg,
+        );
+        assert!(sig_future.is_none(), "settlement at bar_close must be excluded by strict < bar_close rule");
+        assert_eq!(tag_future, "e_fund_blocked");
+
+        // Causal funding settled at `bar24_open` (< bar24_close):
+        let vc_fund = vec![(bar24_open, 0.0001)]; // +1.0 bp >= 0
+        let vc_ind = compute_indicators(&vc_bars, &vc_fund, cfg.split_jump_pct, cfg.split_block_hours);
+
+        // Perp-Only (has_bn_spot = false) must block FC1 short
+        let (sig_nospot, tag_nospot) = detect_sleeve_e(
+            "VCUNLOCKUSDT",
+            "crypto",
+            t0_snapped,
+            false,
+            &vc_bars,
+            &vc_ind,
+            &vc_fund,
+            24,
+            &cfg,
+        );
+        assert!(sig_nospot.is_none());
+        assert_eq!(tag_nospot, "e_spot_blocked");
+
+        // With Spot present -> FC1 Short fires cleanly
+        let (sig_fc1, tag_fc1) = detect_sleeve_e(
+            "VCUNLOCKUSDT",
+            "crypto",
+            t0_snapped,
+            true,
+            &vc_bars,
+            &vc_ind,
+            &vc_fund,
+            24,
+            &cfg,
+        );
+        assert_eq!(tag_fc1, "ok");
+        let s1 = sig_fc1.expect("FC1 short signal");
+        assert_eq!(s1.sleeve, "E");
+        assert_eq!(s1.side, -1);
+        assert!(s1.is_market_entry);
+        assert_eq!(s1.max_hold_bars, 24);
+        assert!(s1.sl_px > s1.limit_px && s1.tp_px < s1.limit_px);
+
+        // FC2 Long: mild negative funding (-5bp > -10bp) blocked, deep negative (-15bp <= -10bp) fires
+        let sq_mild = vec![(bar24_open, -0.0005)];
+        let sq_ind_m = compute_indicators(&sq_bars, &sq_mild, cfg.split_jump_pct, cfg.split_block_hours);
+        assert_eq!(
+            detect_sleeve_e("SQUEEZEUSDT", "crypto", t0_snapped, false, &sq_bars, &sq_ind_m, &sq_mild, 24, &cfg).1,
+            "e_fund_blocked"
+        );
+        let sq_deep = vec![(bar24_open, -0.0015)];
+        let sq_ind = compute_indicators(&sq_bars, &sq_deep, cfg.split_jump_pct, cfg.split_block_hours);
+        let (sig_fc2, tag_fc2) = detect_sleeve_e(
+            "SQUEEZEUSDT",
+            "crypto",
+            t0_snapped,
+            false,
+            &sq_bars,
+            &sq_ind,
+            &sq_deep,
+            24,
+            &cfg,
+        );
+        assert_eq!(tag_fc2, "ok");
+        let s2 = sig_fc2.expect("FC2 long signal");
+        assert_eq!(s2.sleeve, "E");
+        assert_eq!(s2.side, 1);
+        assert!(s2.sl_px < s2.limit_px && s2.tp_px > s2.limit_px);
+
+        // Full shadow ledger test: verify independent slots (even when 5 A/B/C positions are already open!) + TP exit
+        let mut st = LimitOcoState::new_with_config(cfg.clone(), t0_snapped);
+        st.onboard_by_sym.insert("VCUNLOCKUSDT".into(), t0_snapped);
+        st.onboard_by_sym.insert("SQUEEZEUSDT".into(), t0_snapped);
+        st.spot_syms.insert("VCUNLOCKUSDT".into());
+        for i in 0..5 {
+            let sym = format!("OLDABC{i}USDT");
+            st.positions.insert(
+                sym.clone(),
+                OpenPosition {
+                    sleeve: "A".into(),
+                    symbol: sym,
+                    asset_class: "crypto".into(),
+                    side: 1,
+                    entry_ts: t0_snapped,
+                    last_fund_ts: t0_snapped,
+                    entry_px: 100.0,
+                    mark_px: 100.0,
+                    qty: 5.0,
+                    orig_qty: 5.0,
+                    notional: 500.0,
+                    risk_usd: 50.0,
+                    sl_px: 90.0,
+                    tp_px: 112.0,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    tp1_qty: 5.0,
+                    tp2_qty: 0.0,
+                    sl_pct: 10.0,
+                    tp_pct: 12.0,
+                    max_hold_bars: 168,
+                    max_hold_hours: 168,
+                    hold_bars: 1,
+                    hold_hours: 1,
+                    fee_usd: 0.1,
+                    funding_usd: 0.0,
+                    unreal_pnl: 0.0,
+                    unreal_r: 0.0,
+                    progress_pct: 0.0,
+                    reason: "abc".into(),
+                    sl_order_id: None,
+                    tp_order_id: None,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp2_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
+                    ema_exit_px: 0.0,
+                    ema_exit_period: 0,
+                    ema_min_hold: 0,
+                    is_live: false,
+                },
+            );
+        }
+
+        let mut bars_map = HashMap::new();
+        bars_map.insert("BTCUSDT".into(), btc_bars);
+        bars_map.insert("VCUNLOCKUSDT".into(), vc_bars);
+        bars_map.insert("SQUEEZEUSDT".into(), sq_bars);
+        let mut fund_map = HashMap::new();
+        fund_map.insert("VCUNLOCKUSDT".into(), vc_fund);
+        fund_map.insert("SQUEEZEUSDT".into(), sq_deep);
+        let mut cls_map = HashMap::new();
+        cls_map.insert("BTCUSDT".into(), "crypto".into());
+        cls_map.insert("VCUNLOCKUSDT".into(), "crypto".into());
+        cls_map.insert("SQUEEZEUSDT".into(), "crypto".into());
+
+        st.process_closed_bar(bar24_open, &bars_map, &fund_map, &cls_map, None);
+        assert!(st.positions.contains_key("VCUNLOCKUSDT"), "FC1 short must open despite 5 A/B/C slots full");
+        assert!(st.positions.contains_key("SQUEEZEUSDT"), "FC2 long must open despite 5 A/B/C slots full");
+        assert_eq!(st.positions["VCUNLOCKUSDT"].side, -1);
+        assert_eq!(st.positions["SQUEEZEUSDT"].side, 1);
+        assert_eq!(st.sleeve_stats["E"].open, 2);
+        assert_eq!(st.sleeve_stats["E"].max, 3);
+
+        // Legacy pre-V3.7 JSON config without any `e_*` keys must deserialize seamlessly via serde defaults
+        let legacy_cfg: LimitOcoConfig = serde_json::from_str(r#"{"mode":"live","running":true,"capital":15000.0}"#).unwrap();
+        assert!(legacy_cfg.enabled_e);
+        assert_eq!(legacy_cfg.sleeve_e_max_pos, 3);
+        assert!((legacy_cfg.e_risk_per_trade - 0.005).abs() < 1e-12);
+
+        // Spot bookTicker resolver: handles direct match, 1000x scaled match, halted 0-bid rejection, and ticker-collision parity rejection
+        let bt_json = serde_json::json!([
+            {"symbol": "VCUNLOCKUSDT", "bidPrice": "9.49", "askPrice": "9.51"},
+            {"symbol": "MEMEUSDT", "bidPrice": "0.00100", "askPrice": "0.00102"},
+            {"symbol": "BOBUSDT", "bidPrice": "25.0", "askPrice": "25.1"},
+            {"symbol": "HALTEDUSDT", "bidPrice": "0.00000000", "askPrice": "0.00000000"}
+        ]);
+        let mut elig = HashMap::new();
+        for s in ["VCUNLOCKUSDT", "1000MEMEUSDT", "1000000BOBUSDT", "HALTEDUSDT"] {
+            elig.insert(s.to_string(), "crypto".to_string());
+        }
+        let mut marks = HashMap::new();
+        marks.insert("VCUNLOCKUSDT".into(), 9.50);
+        marks.insert("1000MEMEUSDT".into(), 1.01); // 0.00101 * 1000 = 1.01 -> parity 1.00 OK!
+        marks.insert("1000000BOBUSDT".into(), 0.05); // 25.05 * 1e6 != 0.05 -> collision REJECTED!
+        marks.insert("HALTEDUSDT".into(), 1.20);
+        let resolved = crate::limitoco::feed::resolve_active_spot_perp_symbols(&bt_json, &elig, &marks);
+        assert!(resolved.contains("VCUNLOCKUSDT"));
+        assert!(resolved.contains("1000MEMEUSDT"));
+        assert!(!resolved.contains("1000000BOBUSDT"), "must reject ticker collision failing price parity");
+        assert!(!resolved.contains("HALTEDUSDT"), "must reject halted/delisted 0-bid spot pair");
+    }
 }

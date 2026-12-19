@@ -186,6 +186,17 @@ mod web_tests {
                             "d_max_funding_bp": -0.75,
                             "d_ema_exit_period": 18,
                             "d_ema_min_hold": 3,
+                            "enabled_e": true,
+                            "e_shadow_only": true,
+                            "e_fc1_enabled": true,
+                            "e_fc2_enabled": false,
+                            "sleeve_e_max_pos": 3,
+                            "e_risk_per_trade": 0.006,
+                            "e_min_qv12_usd": 6000000.0,
+                            "e_max_hold_hours": 24,
+                            "e_fc1_tp_rr": 1.3,
+                            "e_fc2_max_funding_bp": -12.0,
+                            "e_fc2_tp_rr": 1.4,
                             "max_total_positions": 6
                         }"#,
                     ))
@@ -228,6 +239,15 @@ mod web_tests {
         assert_eq!(sv["config"]["b_cb_mutex_pause"], false);
         assert_eq!(sv["config"]["b_btc_3h_evac_pct"], 0.028);
         assert_eq!(sv["config"]["d_tp1_rr"], 1.4);
+        assert_eq!(sv["config"]["enabled_e"], true);
+        assert_eq!(sv["config"]["e_shadow_only"], true);
+        assert_eq!(sv["config"]["e_fc1_enabled"], true);
+        assert_eq!(sv["config"]["e_fc2_enabled"], false);
+        assert_eq!(sv["config"]["sleeve_e_max_pos"], 3);
+        assert_eq!(sv["config"]["e_risk_per_trade"], 0.006);
+        assert_eq!(sv["config"]["e_min_qv12_usd"], 6000000.0);
+        assert_eq!(sv["config"]["e_max_hold_hours"], 24);
+        assert_eq!(sv["config"]["e_fc2_max_funding_bp"], -12.0);
         assert_eq!(sv["config"]["d_tp1_frac"], 0.3);
         assert_eq!(sv["config"]["d_tp2_rr"], 3.0);
         assert_eq!(sv["config"]["d_tp2_frac"], 0.3);

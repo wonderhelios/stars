@@ -23,10 +23,12 @@ export function renderBoardView(ctx) {
   const slvB = d.sleeve_stats?.B || {};
   const slvC = d.sleeve_stats?.C || {};
   const slvD = d.sleeve_stats?.D || {};
+  const slvE = d.sleeve_stats?.E || {};
   const uni = d.universe || {};
   const posList = Object.values(d.positions || {});
-  const abcOpen = posList.filter((p) => p.sleeve !== "D").length;
+  const abcOpen = posList.filter((p) => p.sleeve !== "D" && p.sleeve !== "E").length;
   const dOpen = posList.filter((p) => p.sleeve === "D").length;
+  const eOpen = posList.filter((p) => p.sleeve === "E").length;
   const pendList = Object.values(d.pending || {});
   const radarList = uni.radar || [];
   const radarActionable = (Number(uni.radar_ready_count) || 0) + (Number(uni.radar_near_count) || 0);
@@ -46,6 +48,7 @@ export function renderBoardView(ctx) {
     : fmtUsd(oneR, 0);
   const tierShort = TIER_SHORT;
   const dOneR = eqBase * (Number(cfg.d_risk_per_trade) || 0.005);
+  const eOneR = eqBase * (Number(cfg.e_risk_per_trade) || 0.005);
   const startCap = Number(d.capital) || 10000;
   const curve = buildPnlCurve(d.history, startCap, d.pnl, d.pnl_pct, ctx.range);
 
@@ -136,8 +139,8 @@ export function renderBoardView(ctx) {
               <span class="v">${abcUsd}</span>
             </div>
             <div class="ap-kv">
-              <span class="k">D 轧空独立 1R</span>
-              <span class="v" style="color:var(--purple)">${((cfg.d_risk_per_trade ?? 0.005) * 100).toFixed(1)}% · ${fmtUsd(dOneR, 0)}</span>
+              <span class="k">D 轧空 / E 新币 1R</span>
+              <span class="v"><b style="color:var(--purple)">${((cfg.d_risk_per_trade ?? 0.005) * 100).toFixed(1)}% (${fmtUsd(dOneR, 0)})</b> · <b style="color:var(--cyan)">${((cfg.e_risk_per_trade ?? 0.005) * 100).toFixed(1)}% (${fmtUsd(eOneR, 0)})</b></span>
             </div>
             <div class="ap-kv">
               <span class="k">单仓 / 总杠杆上限</span>
@@ -179,8 +182,8 @@ export function renderBoardView(ctx) {
               <span class="v">${fmtNum(d.gross_leverage, 2)}x · ${fmtSignedUsd(d.net_notional, 0)}</span>
             </div>
             <div class="ap-kv">
-              <span class="k">并发槽位 (A-C / D)</span>
-              <span class="v">${abcOpen}/${cfg.max_total_positions || 5} 仓 · <b style="color:var(--purple)">${dOpen}/${cfg.sleeve_d_max_pos || 2} 仓</b></span>
+              <span class="k">并发槽位 (A-C / D / E)</span>
+              <span class="v">${abcOpen}/${cfg.max_total_positions || 5} · <b style="color:var(--purple)">${dOpen}/${cfg.sleeve_d_max_pos || 2}</b> · <b style="color:var(--cyan)">${eOpen}/${cfg.sleeve_e_max_pos || 3}</b></span>
             </div>
             <div class="ap-kv">
               <span class="k">今日盈亏 / 熔断</span>
@@ -195,7 +198,7 @@ export function renderBoardView(ctx) {
 
         <div class="ap-bento-card" style="gap:10px">
           <div class="ap-hero-top">
-            <span class="ap-eyebrow">四策略引擎 V3.6.2</span>
+            <span class="ap-eyebrow">五策略引擎 V3.7</span>
             <button type="button" id="lo-jump-radar" class="pill ${radarActionable > 0 ? "pos" : radarList.length > 0 ? "warn" : ""}" style="border:none;cursor:pointer">
               ${radarActionable > 0 ? `候选逼近 ${radarActionable}` : radarList.length > 0 ? `0 逼近 · ${radarList.length} 被拦` : "暂无候选"}
             </button>
@@ -239,6 +242,16 @@ export function renderBoardView(ctx) {
               <div class="ap-sleeve-meta">
                 <span>≤${Number(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}bp${(cfg.d_min_oi_to_vol24 ?? 0.12) > 0 ? ` · OI/V≥${Number(cfg.d_min_oi_to_vol24 ?? 0.12).toFixed(2)}` : ""} · SL≤${Math.round((cfg.d_max_sl_pct ?? 0.08) * 100)}%${(cfg.d_btc_down_scale ?? 0.5) < 0.999 ? ` · 空头${Number(cfg.d_btc_down_scale ?? 0.5).toFixed(2).replace(/\.?0+$/, "")}x` : ""}${(cfg.d_tp1_rr ?? 1.4) >= 0.3 ? ` · ${Math.round((cfg.d_tp1_frac ?? 0.3) * 100)}%@${Number(cfg.d_tp1_rr ?? 1.4).toFixed(1)}R${(cfg.d_tp2_rr ?? 3.0) > (cfg.d_tp1_rr ?? 1.4) + 0.05 && (cfg.d_tp2_frac ?? 0.3) >= 0.05 ? `+${Math.round((cfg.d_tp2_frac ?? 0.3) * 100)}%@${Number(cfg.d_tp2_rr ?? 3.0).toFixed(1)}R` : ""}` : ""} · EMA${cfg.d_ema_exit_period ?? 18}(≥${cfg.d_ema_min_hold ?? 3}h) · ${slvD.trades || 0} 笔</span>
                 <b class="${signCls(slvD.sum_r)}">${slvD.sum_r >= 0 ? "+" : ""}${fmtNum(slvD.sum_r || 0, 2)}R</b>
+              </div>
+            </div>
+            <div class="ap-sleeve-row">
+              <div class="ap-sleeve-top">
+                <span class="ap-sleeve-name">策略 E · 新币双体制</span>
+                <span class="pill cyan">${slvE.open || 0}/${slvE.max ?? cfg.sleeve_e_max_pos ?? 3} 仓</span>
+              </div>
+              <div class="ap-sleeve-meta">
+                <span>${cfg.enabled_e === false ? "已关闭" : `${cfg.e_shadow_only ? "[影子] " : ""}0.5~14d${cfg.e_fc1_enabled !== false ? ` · FC1现货空(${Number(cfg.e_fc1_tp_rr ?? 1.3).toFixed(1)}R)` : ""}${cfg.e_fc2_enabled !== false ? ` · FC2≤${Number(cfg.e_fc2_max_funding_bp ?? -10).toFixed(0)}bp多(${Number(cfg.e_fc2_tp_rr ?? 1.4).toFixed(1)}R)` : ""} · ${cfg.e_max_hold_hours ?? 24}h`} · ${slvE.trades || 0} 笔</span>
+                <b class="${signCls(slvE.sum_r)}">${slvE.sum_r >= 0 ? "+" : ""}${fmtNum(slvE.sum_r || 0, 2)}R</b>
               </div>
             </div>
           </div>

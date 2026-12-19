@@ -13,7 +13,7 @@ use crate::limitoco::{
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +82,12 @@ pub struct LimitOcoState {
     pub config: LimitOcoConfig,
     #[serde(default = "tier_presets")]
     pub tier_presets: Vec<RiskTierPreset>,
+    /// Runtime listing onboard timestamps (`fapi/v1/exchangeInfo` `onboardDate`, skipped in JSON ledger).
+    #[serde(skip)]
+    pub onboard_by_sym: HashMap<String, i64>,
+    /// Runtime active Binance Spot `*USDT` symbol set (`api/v3/exchangeInfo`, skipped in JSON ledger).
+    #[serde(skip)]
+    pub spot_syms: HashSet<String>,
 }
 
 impl Default for LimitOcoState {
@@ -110,6 +116,10 @@ impl LimitOcoState {
         sleeve_stats.insert(
             "D".into(),
             SleeveStat { max: cfg.sleeve_d_max_pos, ..Default::default() },
+        );
+        sleeve_stats.insert(
+            "E".into(),
+            SleeveStat { max: cfg.sleeve_e_max_pos, ..Default::default() },
         );
         let mut st = Self {
             strategy: STRATEGY_ID.into(),
@@ -167,6 +177,8 @@ impl LimitOcoState {
             funnel: SignalFunnel::default(),
             config: cfg.clone(),
             tier_presets: tier_presets(),
+            onboard_by_sym: HashMap::new(),
+            spot_syms: HashSet::new(),
         };
         st.refresh_credential_status();
         st.log_event(
@@ -346,6 +358,13 @@ impl LimitOcoState {
                         ..Default::default()
                     })
                     .max = st.config.sleeve_d_max_pos;
+                st.sleeve_stats
+                    .entry("E".into())
+                    .or_insert_with(|| SleeveStat {
+                        max: st.config.sleeve_e_max_pos,
+                        ..Default::default()
+                    })
+                    .max = st.config.sleeve_e_max_pos;
                 if st.mode == "live" && !st.pure_strategy_curve {
                     st.rebuild_pure_strategy_curve();
                 } else {
@@ -401,6 +420,13 @@ impl LimitOcoState {
                 ..Default::default()
             })
             .max = self.config.sleeve_d_max_pos;
+        self.sleeve_stats
+            .entry("E".into())
+            .or_insert_with(|| SleeveStat {
+                max: self.config.sleeve_e_max_pos,
+                ..Default::default()
+            })
+            .max = self.config.sleeve_e_max_pos;
         self.last_update = ts;
     }
 

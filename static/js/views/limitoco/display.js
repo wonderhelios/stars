@@ -4,6 +4,7 @@ export function sleevePillCls(s) {
   if (s === "A") return "warn";
   if (s === "C") return "pos";
   if (s === "D") return "purple";
+  if (s === "E") return "cyan";
   return "blue";
 }
 
@@ -11,6 +12,7 @@ export function sleeveAvatarCls(s) {
   if (s === "A") return "a";
   if (s === "C") return "c";
   if (s === "D") return "d";
+  if (s === "E") return "e";
   return "b";
 }
 

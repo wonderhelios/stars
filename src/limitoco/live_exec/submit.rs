@@ -26,9 +26,12 @@ pub(super) async fn submit_live_signals(
     }
     let target_lev = live_target_leverage(state.config.max_total_gross_lev);
     let d_target_lev = live_target_leverage(state.config.d_max_gross_lev.max(state.config.max_total_gross_lev));
+    let e_target_lev = live_target_leverage(state.config.e_max_gross_lev.max(state.config.max_total_gross_lev));
     let mut batch_notional = 0.0;
     let mut d_gross: f64 = state.positions.values().filter(|p| p.sleeve == "D").map(|p| p.notional).sum();
     let mut d_open = state.positions.values().filter(|p| p.sleeve == "D").count();
+    let mut e_gross: f64 = state.positions.values().filter(|p| p.sleeve == "E").map(|p| p.notional).sum();
+    let mut e_open = state.positions.values().filter(|p| p.sleeve == "E").count();
 
     for sig in signals {
         let sym = sig.symbol.clone();
@@ -62,7 +65,22 @@ pub(super) async fn submit_live_signals(
             }
         }
 
-        if sig.is_market_entry {
+        if sig.is_market_entry && sig.sleeve == "E" {
+            submit_live_sleeve_e_entry(
+                state,
+                binance,
+                sig,
+                flt,
+                mark_prices,
+                equity,
+                e_target_lev,
+                &mut e_open,
+                &mut e_gross,
+                &mut batch_notional,
+                ts_ms,
+            )
+            .await;
+        } else if sig.is_market_entry {
             submit_live_sleeve_d_entry(
                 state,
                 binance,
@@ -653,5 +671,337 @@ async fn submit_live_gtx_entry(
                 state.log_event(ts_ms, kind, &sym, &sig.sleeve, format!("[{}] {} 实盘 GTX 下单拒绝: {e}", sig.sleeve, sym));
             }
         }
+}
+
+/// Branch 3: Sleeve E (V3.7 New-Listing 0.5~14d Dual-Regime FC1 Short / FC2 Squeeze Long:
+/// Market Entry + Algo Hard SL + 100% Reduce-Only Maker TP + 24h Time-Stop, with >=0.65R Anti-Ant Guard).
+#[allow(clippy::too_many_arguments)]
+async fn submit_live_sleeve_e_entry(
+    state: &mut LimitOcoState,
+    binance: &BinanceClient,
+    sig: SignalOrder,
+    flt: &SymbolFilter,
+    mark_prices: &HashMap<String, f64>,
+    equity: f64,
+    e_target_lev: u32,
+    e_open: &mut usize,
+    e_gross: &mut f64,
+    batch_notional: &mut f64,
+    ts_ms: i64,
+) {
+    let sym = sig.symbol.clone();
+    if *e_open >= state.config.sleeve_e_max_pos {
+        return;
+    }
+    let mark_px = mark_prices
+        .get(&sym)
+        .copied()
+        .filter(|&v| v > 0.0)
+        .unwrap_or(sig.signal_close);
+    let sl_dist = sig.sl_pct;
+    let tp_dist = sig.tp_pct;
+    if mark_px <= 0.0
+        || sl_dist < state.config.e_min_sl_pct
+        || sl_dist > state.config.e_max_sl_pct
+    {
+        return;
+    }
+    let e_rm = if sig.risk_mult.is_finite() { sig.risk_mult.clamp(0.0, 2.0) } else { 1.0 };
+    if e_rm <= 0.0 {
+        return;
+    }
+    let size_base = if state.config.compounding { equity } else { state.capital };
+    let risk_usd_est = size_base * state.config.e_risk_per_trade * e_rm;
+    let raw_notional = risk_usd_est / sl_dist;
+    let notional = raw_notional.min(size_base * state.config.e_max_pos_lev);
+    if notional < state.config.e_min_eff_r * raw_notional {
+        state.funnel.e_ant_blocked += 1;
+        state.log_event(
+            ts_ms,
+            "INFO",
+            &sym,
+            "E",
+            format!(
+                "[E] {} 跳过蚂蚁仓：杠杆截断后有效风险 {:.2}R < {:.2}R 门槛",
+                sym,
+                notional / raw_notional.max(1e-12),
+                state.config.e_min_eff_r
+            ),
+        );
+        return;
+    }
+    if *e_gross + notional > equity * state.config.e_max_gross_lev
+        || state.gross_notional + *batch_notional + notional > equity * state.config.max_total_gross_lev
+    {
+        return;
+    }
+
+    let side_cn = if sig.side == 1 { "做多" } else { "做空" };
+    if state.config.e_shadow_only {
+        state.log_event(
+            ts_ms,
+            "SIGNAL",
+            &sym,
+            "E",
+            format!(
+                "[E-影子观察] {} {} 信号触发 @ {:.6} · 预算名义 ${:.0} · SL -{:.1}% / TP +{:.1}% ({})",
+                sym,
+                side_cn,
+                mark_px,
+                notional,
+                sl_dist * 100.0,
+                tp_dist * 100.0,
+                sig.reason
+            ),
+        );
+        return;
+    }
+
+    let (qty_req, qty_str) = round_qty_floor(notional / mark_px, flt);
+    if qty_req < flt.min_qty || qty_req * mark_px < flt.min_notional {
+        state.log_event(
+            ts_ms,
+            "INFO",
+            &sym,
+            "E",
+            format!(
+                "[E] {} 跳过：名义 ${:.1} 低于币安最小下单额 ${:.1}",
+                sym,
+                qty_req * mark_px,
+                flt.min_notional
+            ),
+        );
+        return;
+    }
+    if let Err(e) = binance.ensure_cross_and_leverage(&sym, e_target_lev).await {
+        state.log_event(
+            ts_ms,
+            "ERROR",
+            &sym,
+            "E",
+            format!("[E] {} 设置全仓/{}x 杠杆失败: {e}", sym, e_target_lev),
+        );
+        return;
+    }
+
+    let coid = make_client_oid("e", "E", &sym, ts_ms);
+    match binance.place_market_entry(&sym, sig.side, &qty_str, &coid).await {
+        Ok(mut ord) => {
+            if (ord.avg_price <= 0.0 || ord.executed_qty <= 0.0) && ord.order_id > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                if let Ok(q) = binance.query_order(&sym, ord.order_id).await {
+                    if q.avg_price > 0.0 {
+                        ord.avg_price = q.avg_price;
+                    }
+                    if q.executed_qty > 0.0 {
+                        ord.executed_qty = q.executed_qty;
+                    }
+                }
+            }
+            if ord.avg_price <= 0.0 {
+                state.log_event(
+                    ts_ms,
+                    "WARN",
+                    &sym,
+                    "E",
+                    format!("[E] {} 市价开仓未取得成交均价，SL/TP 暂按标记价 {:.6} 锚定", sym, mark_px),
+                );
+            }
+            let fill_px = if ord.avg_price > 0.0 { ord.avg_price } else { mark_px };
+            let fill_qty = if ord.executed_qty > 0.0 { ord.executed_qty } else { qty_req };
+            let fill_notional = fill_qty * fill_px;
+            let sl_px_raw = fill_px * (1.0 - (sig.side as f64) * sl_dist);
+            let tp_px_raw = fill_px * (1.0 + (sig.side as f64) * tp_dist);
+            let (sl_px, sl_str) = round_price(sl_px_raw, flt, RoundMode::Nearest);
+            let (tp_px, tp_str) = round_price(tp_px_raw, flt, RoundMode::Nearest);
+            let act_sl_dist = ((fill_px - sl_px).abs() / fill_px.max(1e-12)).max(1e-6);
+            let act_tp_dist = ((tp_px - fill_px).abs() / fill_px.max(1e-12)).max(0.0);
+            let act_risk_usd = fill_notional * act_sl_dist;
+            let efee = fill_notional * LIVE_TAKER_FEE;
+            state.total_fees += efee;
+
+            let sl_oid = make_client_oid("sl", "E", &sym, ts_ms + 1);
+            let sl_id = match binance.place_stop_market_close(&sym, sig.side, &sl_str, &sl_oid).await {
+                Ok(o) => Some(o.order_id),
+                Err(e) => {
+                    // Anti-naked fail-safe: immediately close if hard SL arming fails
+                    state.log_event(
+                        ts_ms,
+                        "ERROR",
+                        &sym,
+                        "E",
+                        format!("[E] {} 实盘市价开仓后挂硬止损失败({e})，触发紧急市价平仓保护", sym),
+                    );
+                    let (_, c_qty_str) = round_qty_floor(fill_qty, flt);
+                    let em_oid = make_client_oid("em", "E", &sym, ts_ms + 2);
+                    let em_pos = OpenPosition {
+                        sleeve: "E".into(),
+                        symbol: sym.clone(),
+                        asset_class: "crypto".into(),
+                        side: sig.side,
+                        entry_ts: ts_ms,
+                        last_fund_ts: crate::limitoco::signals::snap_hour(ts_ms),
+                        entry_px: fill_px,
+                        mark_px,
+                        qty: fill_qty,
+                        orig_qty: fill_qty,
+                        notional: fill_notional,
+                        risk_usd: act_risk_usd,
+                        sl_px,
+                        tp_px,
+                        tp2_px: 0.0,
+                        tp1_frac: 1.0,
+                        tp1_qty: fill_qty,
+                        tp2_qty: 0.0,
+                        sl_pct: act_sl_dist * 100.0,
+                        tp_pct: act_tp_dist * 100.0,
+                        max_hold_bars: sig.max_hold_bars,
+                        max_hold_hours: sig.max_hold_bars,
+                        hold_bars: 0,
+                        hold_hours: 0,
+                        fee_usd: efee,
+                        funding_usd: 0.0,
+                        unreal_pnl: 0.0,
+                        unreal_r: 0.0,
+                        progress_pct: 0.0,
+                        reason: sig.reason.clone(),
+                        sl_order_id: None,
+                        tp_order_id: None,
+                        tp2_order_id: None,
+                        tp1_filled: false,
+                        tp2_filled: false,
+                        tp1_fill_px: 0.0,
+                        tp1_filled_qty: 0.0,
+                        partial_realized_pnl: 0.0,
+                        partial_exit_fee: 0.0,
+                        ema_exit_px: 0.0,
+                        ema_exit_period: 0,
+                        ema_min_hold: 0,
+                        is_live: true,
+                    };
+                    match binance.place_market_close(&sym, sig.side, &c_qty_str, &em_oid).await {
+                        Ok(em_ord) => {
+                            let em_px = if em_ord.avg_price > 0.0 { em_ord.avg_price } else { mark_px };
+                            let em_pnl = fill_qty * (sig.side as f64) * (em_px - fill_px);
+                            let em_fee = fill_qty * em_px * LIVE_TAKER_FEE;
+                            state.record_closed_trade(ts_ms, &em_pos, em_px, em_fee, em_pnl, "EMERG");
+                        }
+                        Err(e2) => {
+                            state.log_event(
+                                ts_ms,
+                                "ERROR",
+                                &sym,
+                                "E",
+                                format!(
+                                    "[E] {} 紧急市价平仓也失败({e2})！已保留实盘持仓记录，等待下一轮对账立即补挂硬止损",
+                                    sym
+                                ),
+                            );
+                            *e_gross += fill_notional;
+                            *batch_notional += fill_notional;
+                            *e_open += 1;
+                            state.funnel.e_entered += 1;
+                            state.positions.insert(sym.clone(), em_pos);
+                        }
+                    }
+                    return;
+                }
+            };
+
+            let (_, fill_qty_str) = round_qty_floor(fill_qty, flt);
+            let tp_oid = make_client_oid("tp", "E", &sym, ts_ms + 3);
+            let tp_id = match binance
+                .place_tp_limit_reduce(&sym, sig.side, &fill_qty_str, &tp_str, &tp_oid)
+                .await
+            {
+                Ok(o) => Some(o.order_id),
+                Err(e) => {
+                    warn!("挂策略 E 实盘止盈单 {sym} 失败（原硬止损照常生效，下轮对账自动补挂）: {e}");
+                    None
+                }
+            };
+
+            *e_gross += fill_notional;
+            *batch_notional += fill_notional;
+            *e_open += 1;
+            state.funnel.e_entered += 1;
+            state.log_event(
+                ts_ms,
+                "FILL",
+                &sym,
+                "E",
+                format!(
+                    "[E] {} 实盘{} 市价开仓 @ {:.6} × {} · 名义 ${:.0} · Algo SL {} (-{:.1}%) / TP {} (+{:.1}%) · 最长{}h",
+                    sym,
+                    side_cn,
+                    fill_px,
+                    fill_qty_str,
+                    fill_notional,
+                    sl_str,
+                    act_sl_dist * 100.0,
+                    tp_str,
+                    act_tp_dist * 100.0,
+                    sig.max_hold_bars
+                ),
+            );
+            state.positions.insert(
+                sym.clone(),
+                OpenPosition {
+                    sleeve: "E".into(),
+                    symbol: sym,
+                    asset_class: "crypto".into(),
+                    side: sig.side,
+                    entry_ts: ts_ms,
+                    last_fund_ts: crate::limitoco::signals::snap_hour(ts_ms),
+                    entry_px: fill_px,
+                    mark_px: fill_px,
+                    qty: fill_qty,
+                    orig_qty: fill_qty,
+                    notional: fill_notional,
+                    risk_usd: act_risk_usd,
+                    sl_px,
+                    tp_px,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    tp1_qty: fill_qty,
+                    tp2_qty: 0.0,
+                    sl_pct: act_sl_dist * 100.0,
+                    tp_pct: act_tp_dist * 100.0,
+                    max_hold_bars: sig.max_hold_bars,
+                    max_hold_hours: sig.max_hold_bars,
+                    hold_bars: 0,
+                    hold_hours: 0,
+                    fee_usd: efee,
+                    funding_usd: 0.0,
+                    unreal_pnl: 0.0,
+                    unreal_r: 0.0,
+                    progress_pct: 0.0,
+                    reason: sig.reason,
+                    sl_order_id: sl_id,
+                    tp_order_id: tp_id,
+                    tp2_order_id: None,
+                    tp1_filled: false,
+                    tp2_filled: false,
+                    tp1_fill_px: 0.0,
+                    tp1_filled_qty: 0.0,
+                    partial_realized_pnl: 0.0,
+                    partial_exit_fee: 0.0,
+                    ema_exit_px: 0.0,
+                    ema_exit_period: 0,
+                    ema_min_hold: 0,
+                    is_live: true,
+                },
+            );
+        }
+        Err(e) => {
+            state.log_event(
+                ts_ms,
+                "ERROR",
+                &sym,
+                "E",
+                format!("[E] {} 实盘市价开仓失败: {e}", sym),
+            );
+        }
+    }
 }
 

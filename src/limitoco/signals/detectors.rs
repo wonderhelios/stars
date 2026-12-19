@@ -1,6 +1,9 @@
-//! Strictly causal Sleeve A / B / C / D signal detectors.
+//! Strictly causal Sleeve A / B / C / D / E signal detectors.
 
-use super::indicators::{causal_funding_interval_hours, ema_vec, SeriesIndicators};
+use super::indicators::{
+    atr12_simple_at, causal_funding_interval_hours, ema_vec, strict_last_funding_lt_close,
+    trailing_qv_sum_at, SeriesIndicators,
+};
 use crate::limitoco::{Bar1h, BtcRegime, LimitOcoConfig, SignalOrder, HOUR_MS};
 
 pub fn detect_sleeve_a(
@@ -403,5 +406,192 @@ pub fn detect_sleeve_d(
         }),
         "ok",
     )
+}
+
+/// Sleeve E (V3.7): New-Listing `0.5~14d` Dual-Regime Pocket Engine (`Track C` verified):
+/// - `FC1_SpotW18` (Short): `18h <= age <= 168h`, `Has_BN_Spot`, settled `< bar_close` funding `>= 0bp`,
+///   `close < prev 18h low`, `qv12 >= $5M`, Market entry + `2.5 ATR12` hard SL + `1.3R` limit TP + `24h` max hold.
+/// - `FC2_Hi12Fm10` (Long): `12h <= age <= 336h`, settled `< bar_close` funding `<= -10bp`,
+///   `close > prev 12h high`, `qv12 >= $5M`, Market entry + `2.4 ATR12` hard SL + `1.4R` limit TP + `24h` max hold.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_sleeve_e(
+    symbol: &str,
+    asset_class: &str,
+    onboard_ms: i64,
+    has_bn_spot: bool,
+    bars: &[Bar1h],
+    ind: &SeriesIndicators,
+    funding_events: &[(i64, f64)],
+    idx: usize,
+    cfg: &LimitOcoConfig,
+) -> (Option<SignalOrder>, &'static str) {
+    if asset_class != "crypto" || matches!(symbol, "BTCUSDT" | "ETHUSDT") {
+        return (None, "non_crypto");
+    }
+    if bars.is_empty() || idx >= bars.len() {
+        return (None, "warmup");
+    }
+    if ind.split_block[idx] {
+        return (None, "split_block");
+    }
+    if onboard_ms <= 0 {
+        return (None, "unknown_listing_ts");
+    }
+    let t_list = onboard_ms;
+    let b_open = bars[idx].open_time_ms;
+    let b_close = b_open + HOUR_MS;
+    let age_h = (b_close - t_list) as f64 / (HOUR_MS as f64);
+    let min_age = cfg.e_fc1_age_min_h.min(cfg.e_fc2_age_min_h);
+    let max_age = cfg.e_fc1_age_max_h.max(cfg.e_fc2_age_max_h);
+    if age_h < min_age || age_h > max_age {
+        return (None, "not_new_listing");
+    }
+
+    let cl = bars[idx].close;
+    let atr12 = atr12_simple_at(bars, idx);
+    if cl <= 0.0 || atr12 <= 0.0 {
+        return (None, "invalid_bar");
+    }
+    let qv12 = trailing_qv_sum_at(bars, idx, 12);
+    let lf_opt = strict_last_funding_lt_close(b_open, funding_events);
+
+    // Sub-regime 1: FC1_SpotW18 (Post-Listing VC/Airdrop Spot-Unlock Breakdown Short)
+    if cfg.e_fc1_enabled
+        && idx >= cfg.e_fc1_win_h
+        && age_h >= cfg.e_fc1_age_min_h
+        && age_h <= cfg.e_fc1_age_max_h
+    {
+        let mut prev_low = f64::INFINITY;
+        for b in &bars[(idx - cfg.e_fc1_win_h)..idx] {
+            if b.low < prev_low {
+                prev_low = b.low;
+            }
+        }
+        if prev_low.is_finite() && cl < prev_low {
+            if cfg.e_fc1_req_spot && !has_bn_spot {
+                return (None, "e_spot_blocked");
+            }
+            let min_fr = cfg.e_fc1_min_funding_bp / 10_000.0;
+            let Some(lf) = lf_opt.filter(|v| v.is_finite() && *v >= min_fr - 1e-12) else {
+                return (None, "e_fund_blocked");
+            };
+            if qv12 < cfg.e_min_qv12_usd {
+                return (None, "e_qv_blocked");
+            }
+            let sl_dist = (cfg.e_fc1_sl_atr * atr12) / cl;
+            if sl_dist < cfg.e_min_sl_pct || sl_dist > cfg.e_max_sl_pct {
+                return (None, "e_sl_rejected");
+            }
+            let tp_dist = sl_dist * cfg.e_fc1_tp_rr;
+            let tp_px = cl * (1.0 - tp_dist);
+            if tp_px <= 0.0 {
+                return (None, "e_sl_rejected");
+            }
+            let score = (prev_low - cl) / atr12 + lf * 1000.0;
+            return (
+                Some(SignalOrder {
+                    sleeve: "E".into(),
+                    symbol: symbol.into(),
+                    side: -1,
+                    limit_px: cl,
+                    sl_px: cl * (1.0 + sl_dist),
+                    tp_px,
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    expire_bars: 1,
+                    max_hold_bars: cfg.e_max_hold_hours,
+                    score,
+                    sl_pct: sl_dist,
+                    tp_pct: tp_dist,
+                    signal_close: cl,
+                    atr24: atr12,
+                    funding_rate: lf,
+                    reason: format!(
+                        "新币FC1现货解锁破{}h低 · 上线{:.0}h · 费率{:+.2}bp · 12h额${:.1}M ({:.1}ATR12/{:.1}R/24h)",
+                        cfg.e_fc1_win_h,
+                        age_h,
+                        lf * 10_000.0,
+                        qv12 / 1e6,
+                        cfg.e_fc1_sl_atr,
+                        cfg.e_fc1_tp_rr
+                    ),
+                    is_market_entry: true,
+                    ema_exit_px: 0.0,
+                    risk_mult: 1.0,
+                    vol_ratio: 0.0,
+                }),
+                "ok",
+            );
+        }
+    }
+
+    // Sub-regime 2: FC2_Hi12Fm10 (New-Listing Deep-Negative-Funding Crowded-Short Squeeze Long)
+    if cfg.e_fc2_enabled
+        && idx >= cfg.e_fc2_win_h
+        && age_h >= cfg.e_fc2_age_min_h
+        && age_h <= cfg.e_fc2_age_max_h
+    {
+        let mut prev_hi = f64::NEG_INFINITY;
+        for b in &bars[(idx - cfg.e_fc2_win_h)..idx] {
+            if b.high > prev_hi {
+                prev_hi = b.high;
+            }
+        }
+        if prev_hi.is_finite() && cl > prev_hi {
+            let max_fr = cfg.e_fc2_max_funding_bp / 10_000.0;
+            let Some(lf) = lf_opt.filter(|v| v.is_finite() && *v <= max_fr + 1e-12) else {
+                return (None, "e_fund_blocked");
+            };
+            if qv12 < cfg.e_min_qv12_usd {
+                return (None, "e_qv_blocked");
+            }
+            let sl_dist = (cfg.e_fc2_sl_atr * atr12) / cl;
+            if sl_dist < cfg.e_min_sl_pct || sl_dist > cfg.e_max_sl_pct {
+                return (None, "e_sl_rejected");
+            }
+            let tp_dist = sl_dist * cfg.e_fc2_tp_rr;
+            let sl_px = cl * (1.0 - sl_dist);
+            if sl_px <= 0.0 {
+                return (None, "e_sl_rejected");
+            }
+            let score = -lf * 10_000.0 + (cl - prev_hi) / atr12;
+            return (
+                Some(SignalOrder {
+                    sleeve: "E".into(),
+                    symbol: symbol.into(),
+                    side: 1,
+                    limit_px: cl,
+                    sl_px,
+                    tp_px: cl * (1.0 + tp_dist),
+                    tp2_px: 0.0,
+                    tp1_frac: 1.0,
+                    expire_bars: 1,
+                    max_hold_bars: cfg.e_max_hold_hours,
+                    score,
+                    sl_pct: sl_dist,
+                    tp_pct: tp_dist,
+                    signal_close: cl,
+                    atr24: atr12,
+                    funding_rate: lf,
+                    reason: format!(
+                        "新币FC2深负费率破{}h高轧空 · 上线{:.0}h · 费率{:+.2}bp · 12h额${:.1}M ({:.1}ATR12/{:.1}R/24h)",
+                        cfg.e_fc2_win_h,
+                        age_h,
+                        lf * 10_000.0,
+                        qv12 / 1e6,
+                        cfg.e_fc2_sl_atr,
+                        cfg.e_fc2_tp_rr
+                    ),
+                    is_market_entry: true,
+                    ema_exit_px: 0.0,
+                    risk_mult: 1.0,
+                    vol_ratio: 0.0,
+                }),
+                "ok",
+            );
+        }
+    }
+
+    (None, "no_break")
 }
 

@@ -16,14 +16,18 @@
 //!     - Top-80，BTC 24h <= -6% + 币种 24h <= -10% + 日 RSI2 <= 10 + 费率 <= 0，Maker GTX 挂 -0.75ATR + 4.0ATR 止损 / 0.50R 止盈
 //!   - 策略 D（负费率轧空突破做多，独立最多 2 仓 / 仅做多 / 冷却 72h / 独立 0.5%R 风险预算）：
 //!     - Top-150 纯加密 (>= $3M，剔除 BTC/ETH/大宗/美股)，7d 放量突破 (>= 2.0x) + >EMA168 + 费率 <= -0.75bp + 仅 8h 正常结算
-//!     - 市价开多 + Algo STOP_MARKET 3.0ATR 硬止损 + 持满 6h 后整点收盘跌破 EMA18 移动出场（最长 168h），不与 A/B/C 争抢槽位且天然同币互斥。
+//!     - 市价开多 + Algo STOP_MARKET 3.0ATR 硬止损 + 持满 3h 后整点收盘跌破 EMA18 移动出场（最长 168h），不与 A/B/C 争抢槽位且天然同币互斥。
+//!   - 策略 E（V3.7 新币 0.5~14d 双体制袖珍引擎，独立最多 3 仓 / 冷却 12h / 独立 0.5%R 风险预算 / 最长持仓 24h）：
+//!     - FC1_SpotW18（有币安现货新币 18h~168h 破 18h 新低顺势做空 VC/空投抛压，费率 >= 0，2.5 ATR12 硬止损 / 1.3R 止盈）
+//!     - FC2_Hi12Fm10（深度负费率 <= -10bp 新币 12h~336h 破 12h 新高轧空做多，2.4 ATR12 硬止损 / 1.4R 止盈）
+//!     - 与老币 A/B/C/D (>=340h) 天然零标的冲突，内置 >=0.65R 防蚂蚁仓守卫。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 86_400_000;
 pub const STRATEGY_ID: &str = "binance_limit_oco_ab_v2_ultrawr";
-pub const ENGINE_VERSION: &str = "v3.6.3-rust-abcd-fix-bevac";
+pub const ENGINE_VERSION: &str = "v3.7.0-rust-abcde-newlisting";
 pub(crate) const FAPI_BASE_DEFAULT: &str = "https://fapi.binance.com";
 pub(crate) const MAX_BARS_CACHE: usize = 700;
 pub(crate) const COLD_FETCH_LIMIT: usize = 650;
@@ -92,7 +96,7 @@ pub use feed::{fetch_live_marks_fast, step_once_with_peer_lock};
 pub use live_exec::{flatten_all, preflight_live};
 pub use signals::{classify_binance_contract, compute_indicators};
 #[cfg(test)]
-use signals::{detect_sleeve_a, detect_sleeve_b, detect_sleeve_c, detect_sleeve_d};
+use signals::{detect_sleeve_a, detect_sleeve_b, detect_sleeve_c, detect_sleeve_d, detect_sleeve_e};
 pub use types::{
     tier_presets, Bar1h, BtcRegime, CandidateRadarRow, ClosedTrade, LimitOcoConfig, LimitOcoState,
     OiMetricsSnapshot, OpenPosition, PendingOrder, SignalOrder, SleeveStat, TakerLsSnapshot,

@@ -165,6 +165,28 @@ fn d_d_ema_exit() -> usize { 18 }
 pub(super) fn d_d_ema_min_hold() -> usize { 3 }
 fn d_d_max_hold() -> usize { 168 }
 fn d_d_cooldown() -> i64 { 72 }
+fn d_e_max_pos() -> usize { 3 }
+fn d_e_rpt() -> f64 { 0.005 }
+fn d_e_max_pos_lev() -> f64 { 1.5 }
+fn d_e_max_gross_lev() -> f64 { 2.25 }
+fn d_e_min_eff_r() -> f64 { 0.65 }
+fn d_e_min_qv12() -> f64 { 5_000_000.0 }
+fn d_e_min_sl() -> f64 { 0.01 }
+fn d_e_max_sl() -> f64 { 0.30 }
+fn d_e_max_hold() -> usize { 24 }
+fn d_e_cooldown() -> i64 { 12 }
+fn d_e_fc1_age_min() -> f64 { 18.0 }
+fn d_e_fc1_age_max() -> f64 { 168.0 }
+fn d_e_fc1_win() -> usize { 18 }
+fn d_e_fc1_min_fr_bp() -> f64 { 0.0 }
+fn d_e_fc1_sl_atr() -> f64 { 2.5 }
+fn d_e_fc1_tp_rr() -> f64 { 1.3 }
+fn d_e_fc2_age_min() -> f64 { 12.0 }
+fn d_e_fc2_age_max() -> f64 { 336.0 }
+fn d_e_fc2_win() -> usize { 12 }
+fn d_e_fc2_max_fr_bp() -> f64 { -10.0 }
+fn d_e_fc2_sl_atr() -> f64 { 2.4 }
+fn d_e_fc2_tp_rr() -> f64 { 1.4 }
 fn d_min_sl() -> f64 { 0.005 }
 fn d_max_sl() -> f64 { 0.14 }
 fn d_b_max_sl() -> f64 { 0.20 }
@@ -436,6 +458,74 @@ pub struct LimitOcoConfig {
     pub enabled_c: bool,
     #[serde(default = "d_true")]
     pub enabled_d: bool,
+    /// V3.7 策略 E（新币 0.5~14d 双体制 `FC1_SpotW18` 空 + `FC2_Hi12Fm10` 轧空多）总开关（默认 true）。
+    #[serde(default = "d_true")]
+    pub enabled_e: bool,
+    /// V3.7 策略 E 实盘影子观察开关（默认 false 直接生效；设为 true 在实盘模式下仅打信号日志不发真实单）。
+    #[serde(default = "d_false")]
+    pub e_shadow_only: bool,
+    /// V3.7 策略 E 子策略 FC1（有币安现货新币 18~168h 破 18h 新低顺势做空）开关（默认 true）。
+    #[serde(default = "d_true")]
+    pub e_fc1_enabled: bool,
+    /// V3.7 策略 E 子策略 FC2（深度负费率 <= -10bp 新币 12~336h 破 12h 新高轧空做多）开关（默认 true）。
+    #[serde(default = "d_true")]
+    pub e_fc2_enabled: bool,
+    /// 策略 E 独立并发槽位上限（默认 3，不挤占 A/B/C 5 仓与 D 2 仓）。
+    #[serde(default = "d_e_max_pos")]
+    pub sleeve_e_max_pos: usize,
+    /// 策略 E 独立单笔风险比例（默认 0.005 即 0.5%R，对齐 Astra Gate 2 `0.5x (FC1+FC2)` 验证档位）。
+    #[serde(default = "d_e_rpt")]
+    pub e_risk_per_trade: f64,
+    /// 策略 E 单仓杠杆上限（默认 1.5x）。
+    #[serde(default = "d_e_max_pos_lev")]
+    pub e_max_pos_lev: f64,
+    /// 策略 E 独立总杠杆上限（默认 2.25x，且同时受账户全局 `max_total_gross_lev` 约束）。
+    #[serde(default = "d_e_max_gross_lev")]
+    pub e_max_gross_lev: f64,
+    /// 策略 E 防蚂蚁仓最小有效风险比例（默认 0.65，单仓杠杆截断后不足 0.65R 则放弃开仓）。
+    #[serde(default = "d_e_min_eff_r")]
+    pub e_min_eff_r: f64,
+    /// 策略 E 近 12h 累计成交额门槛（默认 $5,000,000，对应日化 $10M 流动性底线）。
+    #[serde(default = "d_e_min_qv12")]
+    pub e_min_qv12_usd: f64,
+    /// 策略 E 最小止损比例（默认 1%）。
+    #[serde(default = "d_e_min_sl")]
+    pub e_min_sl_pct: f64,
+    /// 策略 E 最大止损比例（默认 30%）。
+    #[serde(default = "d_e_max_sl")]
+    pub e_max_sl_pct: f64,
+    /// 策略 E 最长持仓小时数（默认 24h，绝不扛单）。
+    #[serde(default = "d_e_max_hold")]
+    pub e_max_hold_hours: usize,
+    /// 策略 E 单币平仓冷却小时数（默认 12h）。
+    #[serde(default = "d_e_cooldown")]
+    pub e_cooldown_hours: i64,
+    #[serde(default = "d_e_fc1_age_min")]
+    pub e_fc1_age_min_h: f64,
+    #[serde(default = "d_e_fc1_age_max")]
+    pub e_fc1_age_max_h: f64,
+    #[serde(default = "d_e_fc1_win")]
+    pub e_fc1_win_h: usize,
+    #[serde(default = "d_true")]
+    pub e_fc1_req_spot: bool,
+    #[serde(default = "d_e_fc1_min_fr_bp")]
+    pub e_fc1_min_funding_bp: f64,
+    #[serde(default = "d_e_fc1_sl_atr")]
+    pub e_fc1_sl_atr: f64,
+    #[serde(default = "d_e_fc1_tp_rr")]
+    pub e_fc1_tp_rr: f64,
+    #[serde(default = "d_e_fc2_age_min")]
+    pub e_fc2_age_min_h: f64,
+    #[serde(default = "d_e_fc2_age_max")]
+    pub e_fc2_age_max_h: f64,
+    #[serde(default = "d_e_fc2_win")]
+    pub e_fc2_win_h: usize,
+    #[serde(default = "d_e_fc2_max_fr_bp")]
+    pub e_fc2_max_funding_bp: f64,
+    #[serde(default = "d_e_fc2_sl_atr")]
+    pub e_fc2_sl_atr: f64,
+    #[serde(default = "d_e_fc2_tp_rr")]
+    pub e_fc2_tp_rr: f64,
     #[serde(default = "d_entry_pen")]
     pub entry_pen: f64,
     #[serde(default = "d_tp_pen")]
@@ -538,6 +628,33 @@ impl Default for LimitOcoConfig {
             enabled_b: true,
             enabled_c: true,
             enabled_d: true,
+            enabled_e: true,
+            e_shadow_only: false,
+            e_fc1_enabled: true,
+            e_fc2_enabled: true,
+            sleeve_e_max_pos: d_e_max_pos(),
+            e_risk_per_trade: d_e_rpt(),
+            e_max_pos_lev: d_e_max_pos_lev(),
+            e_max_gross_lev: d_e_max_gross_lev(),
+            e_min_eff_r: d_e_min_eff_r(),
+            e_min_qv12_usd: d_e_min_qv12(),
+            e_min_sl_pct: d_e_min_sl(),
+            e_max_sl_pct: d_e_max_sl(),
+            e_max_hold_hours: d_e_max_hold(),
+            e_cooldown_hours: d_e_cooldown(),
+            e_fc1_age_min_h: d_e_fc1_age_min(),
+            e_fc1_age_max_h: d_e_fc1_age_max(),
+            e_fc1_win_h: d_e_fc1_win(),
+            e_fc1_req_spot: true,
+            e_fc1_min_funding_bp: d_e_fc1_min_fr_bp(),
+            e_fc1_sl_atr: d_e_fc1_sl_atr(),
+            e_fc1_tp_rr: d_e_fc1_tp_rr(),
+            e_fc2_age_min_h: d_e_fc2_age_min(),
+            e_fc2_age_max_h: d_e_fc2_age_max(),
+            e_fc2_win_h: d_e_fc2_win(),
+            e_fc2_max_funding_bp: d_e_fc2_max_fr_bp(),
+            e_fc2_sl_atr: d_e_fc2_sl_atr(),
+            e_fc2_tp_rr: d_e_fc2_tp_rr(),
             entry_pen: d_entry_pen(),
             tp_pen: d_tp_pen(),
             maker_fee: d_maker_fee(),
@@ -554,6 +671,7 @@ impl LimitOcoConfig {
             "A" => self.sleeve_a_max_pos,
             "C" => self.sleeve_c_max_pos,
             "D" => self.sleeve_d_max_pos,
+            "E" => self.sleeve_e_max_pos,
             _ => self.sleeve_b_max_pos,
         }
     }
@@ -562,6 +680,7 @@ impl LimitOcoConfig {
         match sleeve {
             "C" => self.c_cooldown_hours,
             "D" => self.d_cooldown_hours,
+            "E" => self.e_cooldown_hours,
             _ => self.cooldown_hours,
         }
     }
@@ -571,6 +690,7 @@ impl LimitOcoConfig {
             "B" => self.b_max_sl_pct,
             "C" => self.c_max_sl_pct,
             "D" => self.d_max_sl_pct,
+            "E" => self.e_max_sl_pct,
             _ => self.max_sl_pct,
         }
     }
@@ -586,6 +706,7 @@ impl LimitOcoConfig {
             }
             "C" => self.sleeve_c_max_pos,
             "D" => self.sleeve_d_max_pos,
+            "E" => self.sleeve_e_max_pos,
             _ => self.sleeve_b_max_same_side,
         }
     }
@@ -652,13 +773,14 @@ impl LimitOcoConfig {
         }
     }
 
-    /// V3.1 分策略单笔风险比例：A/B/C 未单独设置时回落到 `risk_per_trade`，D 独立。
+    /// V3.1 分策略单笔风险比例：A/B/C 未单独设置时回落到 `risk_per_trade`，D 与 E 各自独立。
     pub fn risk_per_trade_for(&self, sleeve: &str) -> f64 {
         match sleeve {
             "A" => self.a_risk_per_trade.unwrap_or(self.risk_per_trade),
             "B" => self.b_risk_per_trade.unwrap_or(self.risk_per_trade),
             "C" => self.c_risk_per_trade.unwrap_or(self.risk_per_trade),
             "D" => self.d_risk_per_trade,
+            "E" => self.e_risk_per_trade,
             _ => self.risk_per_trade,
         }
     }
@@ -867,6 +989,79 @@ impl LimitOcoConfig {
         self.d_ema_min_hold = self.d_ema_min_hold.clamp(1, 48);
         self.d_max_hold_hours = self.d_max_hold_hours.clamp(24, 336);
         self.d_cooldown_hours = self.d_cooldown_hours.clamp(0, 240);
+        self.sleeve_e_max_pos = self.sleeve_e_max_pos.clamp(1, 6);
+        if !self.e_risk_per_trade.is_finite() || self.e_risk_per_trade <= 0.0 {
+            self.e_risk_per_trade = d_e_rpt();
+        }
+        self.e_risk_per_trade = self.e_risk_per_trade.clamp(0.001, 0.03);
+        if !self.e_max_pos_lev.is_finite() || self.e_max_pos_lev <= 0.0 {
+            self.e_max_pos_lev = d_e_max_pos_lev();
+        }
+        self.e_max_pos_lev = self.e_max_pos_lev.clamp(0.3, 5.0);
+        if !self.e_max_gross_lev.is_finite() || self.e_max_gross_lev <= 0.0 {
+            self.e_max_gross_lev = d_e_max_gross_lev();
+        }
+        self.e_max_gross_lev = self.e_max_gross_lev.clamp(0.5, 10.0);
+        if !self.e_min_eff_r.is_finite() || self.e_min_eff_r <= 0.0 {
+            self.e_min_eff_r = d_e_min_eff_r();
+        }
+        self.e_min_eff_r = self.e_min_eff_r.clamp(0.20, 1.0);
+        if !self.e_min_qv12_usd.is_finite() || self.e_min_qv12_usd <= 0.0 {
+            self.e_min_qv12_usd = d_e_min_qv12();
+        }
+        self.e_min_qv12_usd = self.e_min_qv12_usd.clamp(500_000.0, 100_000_000.0);
+        if !self.e_min_sl_pct.is_finite() || self.e_min_sl_pct <= 0.0 {
+            self.e_min_sl_pct = d_e_min_sl();
+        }
+        self.e_min_sl_pct = self.e_min_sl_pct.clamp(0.003, 0.05);
+        if !self.e_max_sl_pct.is_finite() || self.e_max_sl_pct <= 0.0 {
+            self.e_max_sl_pct = d_e_max_sl();
+        }
+        self.e_max_sl_pct = self.e_max_sl_pct.clamp(self.e_min_sl_pct + 0.02, 0.45);
+        self.e_max_hold_hours = self.e_max_hold_hours.clamp(4, 168);
+        self.e_cooldown_hours = self.e_cooldown_hours.clamp(0, 240);
+        if !self.e_fc1_age_min_h.is_finite() || self.e_fc1_age_min_h < 4.0 {
+            self.e_fc1_age_min_h = d_e_fc1_age_min();
+        }
+        self.e_fc1_age_min_h = self.e_fc1_age_min_h.clamp(4.0, 168.0);
+        if !self.e_fc1_age_max_h.is_finite() || self.e_fc1_age_max_h <= self.e_fc1_age_min_h {
+            self.e_fc1_age_max_h = d_e_fc1_age_max().max(self.e_fc1_age_min_h + 6.0);
+        }
+        self.e_fc1_age_max_h = self.e_fc1_age_max_h.clamp(self.e_fc1_age_min_h + 6.0, 360.0);
+        self.e_fc1_win_h = self.e_fc1_win_h.clamp(6, 72);
+        if !self.e_fc1_min_funding_bp.is_finite() {
+            self.e_fc1_min_funding_bp = d_e_fc1_min_fr_bp();
+        }
+        self.e_fc1_min_funding_bp = self.e_fc1_min_funding_bp.clamp(-20.0, 50.0);
+        if !self.e_fc1_sl_atr.is_finite() || self.e_fc1_sl_atr <= 0.0 {
+            self.e_fc1_sl_atr = d_e_fc1_sl_atr();
+        }
+        self.e_fc1_sl_atr = self.e_fc1_sl_atr.clamp(1.0, 6.0);
+        if !self.e_fc1_tp_rr.is_finite() || self.e_fc1_tp_rr <= 0.0 {
+            self.e_fc1_tp_rr = d_e_fc1_tp_rr();
+        }
+        self.e_fc1_tp_rr = self.e_fc1_tp_rr.clamp(0.4, 5.0);
+        if !self.e_fc2_age_min_h.is_finite() || self.e_fc2_age_min_h < 4.0 {
+            self.e_fc2_age_min_h = d_e_fc2_age_min();
+        }
+        self.e_fc2_age_min_h = self.e_fc2_age_min_h.clamp(4.0, 168.0);
+        if !self.e_fc2_age_max_h.is_finite() || self.e_fc2_age_max_h <= self.e_fc2_age_min_h {
+            self.e_fc2_age_max_h = d_e_fc2_age_max().max(self.e_fc2_age_min_h + 6.0);
+        }
+        self.e_fc2_age_max_h = self.e_fc2_age_max_h.clamp(self.e_fc2_age_min_h + 6.0, 360.0);
+        self.e_fc2_win_h = self.e_fc2_win_h.clamp(6, 72);
+        if !self.e_fc2_max_funding_bp.is_finite() {
+            self.e_fc2_max_funding_bp = d_e_fc2_max_fr_bp();
+        }
+        self.e_fc2_max_funding_bp = self.e_fc2_max_funding_bp.clamp(-100.0, 5.0);
+        if !self.e_fc2_sl_atr.is_finite() || self.e_fc2_sl_atr <= 0.0 {
+            self.e_fc2_sl_atr = d_e_fc2_sl_atr();
+        }
+        self.e_fc2_sl_atr = self.e_fc2_sl_atr.clamp(1.0, 6.0);
+        if !self.e_fc2_tp_rr.is_finite() || self.e_fc2_tp_rr <= 0.0 {
+            self.e_fc2_tp_rr = d_e_fc2_tp_rr();
+        }
+        self.e_fc2_tp_rr = self.e_fc2_tp_rr.clamp(0.4, 5.0);
         self.min_sl_pct = self.min_sl_pct.clamp(0.002, 0.05);
         self.max_sl_pct = self.max_sl_pct.clamp(0.04, 0.25);
         if !self.b_max_sl_pct.is_finite() || self.b_max_sl_pct <= 0.0 {

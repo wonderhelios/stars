@@ -1,12 +1,17 @@
-//! Candidate radar snapshot builder for Sleeves A / B / C / D.
+//! Candidate radar snapshot builder for Sleeves A / B / C / D / E.
 
-use super::indicators::{causal_funding_interval_hours, SeriesIndicators};
-use crate::limitoco::{Bar1h, BtcRegime, CandidateRadarRow, LimitOcoConfig};
+use super::indicators::{
+    atr12_simple_at, causal_funding_interval_hours, strict_last_funding_lt_close,
+    trailing_qv_sum_at, SeriesIndicators,
+};
+use crate::limitoco::{Bar1h, BtcRegime, CandidateRadarRow, LimitOcoConfig, HOUR_MS};
 
 /// Build the Top-N candidate radar snapshot for Sleeve A (within 3% of 7d breakout),
 /// Sleeve B (bear bounce `>= +3%` over 72h approaching `+6%` & `RSI2 >= cfg.b_rsi2_min`),
 /// Sleeve C (G6 panic cascade reversal), and Sleeve D (negative-funding squeeze within 5% of 7d high).
 /// Returns `(rows, ready_count, near_count)`.
+/// Backwards-compatible 10-argument radar wrapper (used by existing unit tests without listing metadata).
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_candidate_radar(
     top_liquid: &[String],
@@ -18,6 +23,42 @@ pub(crate) fn build_candidate_radar(
     open_syms: &std::collections::BTreeMap<String, crate::limitoco::OpenPosition>,
     pend_syms: &std::collections::BTreeMap<String, crate::limitoco::PendingOrder>,
     cooldowns: &std::collections::BTreeMap<String, i64>,
+    bar_close_ms: i64,
+) -> (Vec<CandidateRadarRow>, usize, usize) {
+    let empty_ob = std::collections::HashMap::new();
+    let empty_sp = std::collections::HashSet::new();
+    let empty_cls = std::collections::HashMap::new();
+    build_candidate_radar_with_meta(
+        top_liquid,
+        top_d_crypto,
+        sliced,
+        funding_by_sym,
+        btc,
+        cfg,
+        open_syms,
+        pend_syms,
+        cooldowns,
+        &empty_ob,
+        &empty_sp,
+        &empty_cls,
+        bar_close_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_candidate_radar_with_meta(
+    top_liquid: &[String],
+    top_d_crypto: &[String],
+    sliced: &std::collections::HashMap<String, (&[Bar1h], SeriesIndicators, usize)>,
+    funding_by_sym: &std::collections::HashMap<String, Vec<(i64, f64)>>,
+    btc: &BtcRegime,
+    cfg: &LimitOcoConfig,
+    open_syms: &std::collections::BTreeMap<String, crate::limitoco::OpenPosition>,
+    pend_syms: &std::collections::BTreeMap<String, crate::limitoco::PendingOrder>,
+    cooldowns: &std::collections::BTreeMap<String, i64>,
+    onboard_by_sym: &std::collections::HashMap<String, i64>,
+    spot_syms: &std::collections::HashSet<String>,
+    asset_class_by_sym: &std::collections::HashMap<String, String>,
     bar_close_ms: i64,
 ) -> (Vec<CandidateRadarRow>, usize, usize) {
     const A_LOOKBACK: usize = 168;
@@ -338,6 +379,148 @@ pub(crate) fn build_candidate_radar(
                 status: status.into(),
                 blocker,
             });
+        }
+    }
+
+    // 5. Sleeve E (V3.7 New-Listing 0.5~14d Dual-Regime FC1 Short & FC2 Squeeze Long)
+    if cfg.enabled_e {
+        const E_GAP_MAX_PCT: f64 = 4.0;
+        let min_age = cfg.e_fc1_age_min_h.min(cfg.e_fc2_age_min_h);
+        let max_age = cfg.e_fc1_age_max_h.max(cfg.e_fc2_age_max_h);
+        for (sym, (bars, ind, idx)) in sliced {
+            if matches!(sym.as_str(), "BTCUSDT" | "ETHUSDT")
+                || open_syms.contains_key(sym)
+                || pend_syms.contains_key(sym)
+            {
+                continue;
+            }
+            let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+            if cls != "crypto" {
+                continue;
+            }
+            let i = *idx;
+            if bars.is_empty() || i >= bars.len() || ind.split_block[i] {
+                continue;
+            }
+            let Some(&t_list) = onboard_by_sym.get(sym).filter(|&&v| v > 0) else {
+                continue;
+            };
+            let age_h = (bar_close_ms - t_list) as f64 / (HOUR_MS as f64);
+            if age_h < min_age || age_h > max_age {
+                continue;
+            }
+            let cl = bars[i].close;
+            let atr12 = atr12_simple_at(bars, i);
+            let qv12 = trailing_qv_sum_at(bars, i, 12);
+            if cl <= 0.0 || atr12 <= 0.0 || qv12 < cfg.e_min_qv12_usd * 0.5 {
+                continue;
+            }
+            let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+            let lf_opt = strict_last_funding_lt_close(bars[i].open_time_ms, fev);
+            let fr_bp = lf_opt.map(|r| (r * 10_000.0 * 100.0).round() / 100.0).unwrap_or(0.0);
+            let e_cd = cooldowns.get(&format!("E:{sym}")).copied().unwrap_or(0) > bar_close_ms;
+            let has_spot = spot_syms.contains(sym);
+
+            // FC1 radar watch (short breakdown of 18h low)
+            if cfg.e_fc1_enabled
+                && i >= cfg.e_fc1_win_h
+                && age_h >= cfg.e_fc1_age_min_h
+                && age_h <= cfg.e_fc1_age_max_h
+            {
+                let mut prev_lo = f64::INFINITY;
+                for b in &bars[(i - cfg.e_fc1_win_h)..i] {
+                    if b.low < prev_lo {
+                        prev_lo = b.low;
+                    }
+                }
+                if prev_lo.is_finite() && prev_lo > 0.0 {
+                    let gap_pct = (cl - prev_lo) / cl * 100.0;
+                    if gap_pct <= E_GAP_MAX_PCT {
+                        let sl_dist = (cfg.e_fc1_sl_atr * atr12) / cl;
+                        let sl_ok = sl_dist >= cfg.e_min_sl_pct && sl_dist <= cfg.e_max_sl_pct;
+                        let fr_ok = lf_opt.map_or(false, |r| r >= cfg.e_fc1_min_funding_bp / 10_000.0 - 1e-12);
+                        let (status, blocker) = if e_cd {
+                            ("blocked", "冷却中".to_string())
+                        } else if cfg.e_fc1_req_spot && !has_spot {
+                            ("blocked", "无币安现货".to_string())
+                        } else if !fr_ok {
+                            ("blocked", format!("费率<{:.0}bp", cfg.e_fc1_min_funding_bp))
+                        } else if qv12 < cfg.e_min_qv12_usd {
+                            ("blocked", format!("12h额${:.1}M", qv12 / 1e6))
+                        } else if !sl_ok {
+                            ("blocked", "SL超限".to_string())
+                        } else if gap_pct >= 0.0 {
+                            ("near", format!("待破{}h低", cfg.e_fc1_win_h))
+                        } else if cfg.e_shadow_only {
+                            ("ready", "达标(影子观察)".to_string())
+                        } else {
+                            ("ready", "FC1已达标".to_string())
+                        };
+                        rows.push(CandidateRadarRow {
+                            sleeve: "E".into(),
+                            symbol: sym.clone(),
+                            side: -1,
+                            price: cl,
+                            trigger_px: prev_lo,
+                            gap_pct: (gap_pct.max(0.0) * 100.0).round() / 100.0,
+                            metric_label: format!("新币{:.0}h · FC1破{}h低 · 12h${:.1}M", age_h, cfg.e_fc1_win_h, qv12 / 1e6),
+                            funding_bp: fr_bp,
+                            status: status.into(),
+                            blocker,
+                        });
+                    }
+                }
+            }
+
+            // FC2 radar watch (long breakout of 12h high under deep negative funding)
+            if cfg.e_fc2_enabled
+                && i >= cfg.e_fc2_win_h
+                && age_h >= cfg.e_fc2_age_min_h
+                && age_h <= cfg.e_fc2_age_max_h
+                && fr_bp <= cfg.e_fc2_max_funding_bp * 0.5
+            {
+                let mut prev_hi = f64::NEG_INFINITY;
+                for b in &bars[(i - cfg.e_fc2_win_h)..i] {
+                    if b.high > prev_hi {
+                        prev_hi = b.high;
+                    }
+                }
+                if prev_hi.is_finite() && prev_hi > 0.0 {
+                    let gap_pct = (prev_hi - cl) / cl * 100.0;
+                    if gap_pct <= E_GAP_MAX_PCT {
+                        let sl_dist = (cfg.e_fc2_sl_atr * atr12) / cl;
+                        let sl_ok = sl_dist >= cfg.e_min_sl_pct && sl_dist <= cfg.e_max_sl_pct;
+                        let fr_ok = lf_opt.map_or(false, |r| r <= cfg.e_fc2_max_funding_bp / 10_000.0 + 1e-12);
+                        let (status, blocker) = if e_cd {
+                            ("blocked", "冷却中".to_string())
+                        } else if !fr_ok {
+                            ("blocked", format!("费率>{:.0}bp", cfg.e_fc2_max_funding_bp))
+                        } else if qv12 < cfg.e_min_qv12_usd {
+                            ("blocked", format!("12h额${:.1}M", qv12 / 1e6))
+                        } else if !sl_ok {
+                            ("blocked", "SL超限".to_string())
+                        } else if gap_pct >= 0.0 {
+                            ("near", format!("待破{}h高", cfg.e_fc2_win_h))
+                        } else if cfg.e_shadow_only {
+                            ("ready", "达标(影子观察)".to_string())
+                        } else {
+                            ("ready", "FC2已达标".to_string())
+                        };
+                        rows.push(CandidateRadarRow {
+                            sleeve: "E".into(),
+                            symbol: sym.clone(),
+                            side: 1,
+                            price: cl,
+                            trigger_px: prev_hi,
+                            gap_pct: (gap_pct.max(0.0) * 100.0).round() / 100.0,
+                            metric_label: format!("新币{:.0}h · FC2破{}h高 · 12h${:.1}M", age_h, cfg.e_fc2_win_h, qv12 / 1e6),
+                            funding_bp: fr_bp,
+                            status: status.into(),
+                            blocker,
+                        });
+                    }
+                }
+            }
         }
     }
 

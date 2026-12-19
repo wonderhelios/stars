@@ -11,7 +11,7 @@ export function renderSettingsView(ctx) {
     <div class="ap-page-head">
       <div>
         <h1 class="ap-page-title">策略与风控设置</h1>
-        <div class="ap-page-sub">Limit-OCO V3.6.2 · A 7d突破(75%@1.2R/空SNIPER4F) + B 高胜率急拉空(6hOI缩仓) + C G6恐慌狙击多 + D 负费率轧空多(30%@1.4R+30%@3.0R/EMA18≥3h)</div>
+        <div class="ap-page-sub">Limit-OCO V3.7 · A 7d突破(75%@1.2R/空SNIPER4F) + B 高胜率急拉空(3h撤离修复) + C G6恐慌狙击多 + D 负费率轧空多 + E 新币0.5~14d双体制(FC1现货空/FC2深负费率多)</div>
       </div>
     </div>
 
@@ -97,6 +97,13 @@ export function renderSettingsView(ctx) {
             <div class="field"><label>D TP2 落袋比例 (%)</label><input id="lo-f-dtp2frac" type="number" step="5" min="0" max="50" value="${Math.round((cfg.d_tp2_frac ?? 0.3) * 100)}" /></div>
             <div class="field"><label>D 离场 EMA (h)</label><input id="lo-f-dema" type="number" step="1" min="6" max="48" value="${cfg.d_ema_exit_period ?? 18}" /></div>
             <div class="field"><label>D EMA 最小持仓 (h)</label><input id="lo-f-demamin" type="number" step="1" min="1" max="48" value="${cfg.d_ema_min_hold ?? 3}" /></div>
+            <div class="field"><label>策略 E 新币独立槽位</label><input id="lo-f-emax" type="number" min="1" max="6" value="${cfg.sleeve_e_max_pos ?? 3}" /></div>
+            <div class="field"><label>E 新币单笔风险 1R (%)</label><input id="lo-f-erpt" type="number" step="0.1" min="0.1" max="2.5" value="${((cfg.e_risk_per_trade ?? 0.005) * 100).toFixed(2)}" /></div>
+            <div class="field"><label>E 12h成交额门槛 ($M)</label><input id="lo-f-eqv12" type="number" step="0.5" min="0.5" max="50" value="${((cfg.e_min_qv12_usd ?? 5000000) / 1e6).toFixed(1)}" /></div>
+            <div class="field"><label>E 最长持仓 (h)</label><input id="lo-f-ehold" type="number" step="2" min="4" max="72" value="${cfg.e_max_hold_hours ?? 24}" /></div>
+            <div class="field"><label>E FC1 止盈目标 (R)</label><input id="lo-f-efc1tp" type="number" step="0.1" min="0.5" max="4" value="${(cfg.e_fc1_tp_rr ?? 1.3).toFixed(1)}" /></div>
+            <div class="field"><label>E FC2 费率上限 (bp)</label><input id="lo-f-efc2fund" type="number" step="1" min="-50" max="0" value="${(cfg.e_fc2_max_funding_bp ?? -10.0).toFixed(1)}" /></div>
+            <div class="field"><label>E FC2 止盈目标 (R)</label><input id="lo-f-efc2tp" type="number" step="0.1" min="0.5" max="4" value="${(cfg.e_fc2_tp_rr ?? 1.4).toFixed(1)}" /></div>
             <div class="field"><label>A-C Top-N 流动性池</label><input id="lo-f-topn" type="number" step="5" min="20" max="150" value="${cfg.top_n_liquid ?? 80}" /></div>
             <div class="field" style="grid-column: 1 / -1"><label>行情代理 URL</label><input id="lo-f-proxy" type="text" value="${esc(cfg.proxy_url || "")}" placeholder="直连留空" /></div>
           </div>
@@ -110,6 +117,10 @@ export function renderSettingsView(ctx) {
             <label class="check-row"><div><strong>D 仅限 8h 结算周期</strong><small>排除币安提频至 1h/4h 的极端妖币</small></div><input id="lo-f-d8h" type="checkbox" ${cfg.d_only_8h_funding !== false ? "checked" : ""} /></label>
             <label class="check-row"><div><strong>A 空单 SNIPER_4F 动态权重</strong><small>OI6h/TakerLS/量比/OI密度 4 因子缩放 [0.2x, 1.4x]</small></div><input id="lo-f-asniper" type="checkbox" ${cfg.a_sniper_enabled !== false ? "checked" : ""} /></label>
             <label class="check-row"><div><strong>A SNIPER_4F 影子观察模式</strong><small>开启后仅打日志不改实盘仓位，默认关闭(直接生效)</small></div><input id="lo-f-asnipershadow" type="checkbox" ${cfg.a_sniper_shadow_only ? "checked" : ""} /></label>
+            <label class="check-row"><div><strong>策略 E · 新币 0.5~14d 双体制</strong><small>独立 3 仓 · 最长 24h · 防蚂蚁仓 ≥0.65R · 与老币零冲突</small></div><input id="lo-f-ene" type="checkbox" ${cfg.enabled_e !== false ? "checked" : ""} /></label>
+            <label class="check-row"><div><strong>E 子策略 FC1 · 有现货新币破低空</strong><small>18~168h · 有币安现货 · 费率≥0 · 2.5ATR12/1.3R</small></div><input id="lo-f-efc1" type="checkbox" ${cfg.e_fc1_enabled !== false ? "checked" : ""} /></label>
+            <label class="check-row"><div><strong>E 子策略 FC2 · 深负费率新币轧空多</strong><small>12~336h · 费率≤-10bp · 破12h高 · 2.4ATR12/1.4R</small></div><input id="lo-f-efc2" type="checkbox" ${cfg.e_fc2_enabled !== false ? "checked" : ""} /></label>
+            <label class="check-row"><div><strong>E 实盘影子观察模式</strong><small>开启后实盘仅记录新币触发信号不发真实单，默认关闭</small></div><input id="lo-f-eshadow" type="checkbox" ${cfg.e_shadow_only ? "checked" : ""} /></label>
           </div>
         </section>
       </div>
@@ -157,16 +168,18 @@ export function renderSettingsView(ctx) {
     const aTpLbl = aTp2 > aTp1 ? `策略 A 阶梯 (${aTp1.toFixed(1)}/${aTp2.toFixed(1)}R)` : `策略 A 止盈 (${aTp1.toFixed(1)}R)`;
     const cTp = Math.max(0.25, Number(document.getElementById("lo-f-ctp")?.value) || 0.50);
     const dRpt = Math.max(0.2, Number(document.getElementById("lo-f-drpt")?.value) || 0.5) / 100;
+    const eRpt = Math.max(0.1, Number(document.getElementById("lo-f-erpt")?.value) || 0.5) / 100;
     const sOf = (k) => { const v = Number(document.getElementById(`lo-f-${k}rpt`)?.value); return v > 0 ? v / 100 : rpt; };
     const oneR = cap * sOf("a");
     const bOneR = cap * sOf("b");
     const cOneR = cap * sOf("c");
     const dOneR = cap * dRpt;
+    const eOneR = cap * eRpt;
     const sim = document.getElementById("lo-sim");
     if (sim) {
       sim.innerHTML = `
         <div class="ap-kv"><span class="k">A/B/C 单笔止损 (1R)</span><span class="v warn">-${fmtUsd(oneR, 0)} / -${fmtUsd(bOneR, 0)} / -${fmtUsd(cOneR, 0)}</span></div>
-        <div class="ap-kv"><span class="k">策略 D 独立 1R (轧空)</span><span class="v" style="color:var(--purple)">-${fmtUsd(dOneR)}</span></div>
+        <div class="ap-kv"><span class="k">策略 D 轧空 / E 新币 1R</span><span class="v"><b style="color:var(--purple)">-${fmtUsd(dOneR, 0)}</b> / <b style="color:var(--cyan)">-${fmtUsd(eOneR, 0)}</b></span></div>
         <div class="ap-kv"><span class="k">${aTpLbl}</span><span class="v pos">+${fmtUsd(oneR * aBlendR)}</span></div>
         <div class="ap-kv"><span class="k">策略 B 止盈 (0.40R)</span><span class="v info">+${fmtUsd(bOneR * 0.4)}</span></div>
         <div class="ap-kv"><span class="k">策略 C 止盈 (${cTp.toFixed(2)}R)</span><span class="v pos">+${fmtUsd(cOneR * cTp)}</span></div>
@@ -177,7 +190,7 @@ export function renderSettingsView(ctx) {
   };
   updateSim();
 
-  ["lo-f-cap", "lo-f-rpt", "lo-f-arpt", "lo-f-brpt", "lo-f-crpt", "lo-f-drpt", "lo-f-poslev", "lo-f-grosslev", "lo-f-brk", "lo-f-atp1", "lo-f-atp2", "lo-f-ctp"].forEach((id) => {
+  ["lo-f-cap", "lo-f-rpt", "lo-f-arpt", "lo-f-brpt", "lo-f-crpt", "lo-f-drpt", "lo-f-erpt", "lo-f-poslev", "lo-f-grosslev", "lo-f-brk", "lo-f-atp1", "lo-f-atp2", "lo-f-ctp"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", updateSim);
   });
 
@@ -288,6 +301,28 @@ export function renderSettingsView(ctx) {
     document.getElementById("lo-f-dtopn").value = "150";
     document.getElementById("lo-f-dfund").value = "-0.75";
     document.getElementById("lo-f-dema").value = "18";
+    const eMaxEl = document.getElementById("lo-f-emax");
+    if (eMaxEl) eMaxEl.value = "3";
+    const eRptEl = document.getElementById("lo-f-erpt");
+    if (eRptEl) eRptEl.value = "0.50";
+    const eQv12El = document.getElementById("lo-f-eqv12");
+    if (eQv12El) eQv12El.value = "5.0";
+    const eHoldEl = document.getElementById("lo-f-ehold");
+    if (eHoldEl) eHoldEl.value = "24";
+    const eFc1TpEl = document.getElementById("lo-f-efc1tp");
+    if (eFc1TpEl) eFc1TpEl.value = "1.3";
+    const eFc2FundEl = document.getElementById("lo-f-efc2fund");
+    if (eFc2FundEl) eFc2FundEl.value = "-10.0";
+    const eFc2TpEl = document.getElementById("lo-f-efc2tp");
+    if (eFc2TpEl) eFc2TpEl.value = "1.4";
+    const eneEl = document.getElementById("lo-f-ene");
+    if (eneEl) eneEl.checked = true;
+    const efc1El = document.getElementById("lo-f-efc1");
+    if (efc1El) efc1El.checked = true;
+    const efc2El = document.getElementById("lo-f-efc2");
+    if (efc2El) efc2El.checked = true;
+    const eshadowEl = document.getElementById("lo-f-eshadow");
+    if (eshadowEl) eshadowEl.checked = false;
     document.getElementById("lo-f-topn").value = "80";
     updateSim();
     showToast("已恢复 1.0x 默认值，请点击保存", "info");
@@ -392,6 +427,17 @@ export function renderSettingsView(ctx) {
       enabled_b: !!document.getElementById("lo-f-enb")?.checked,
       enabled_c: !!document.getElementById("lo-f-enc")?.checked,
       enabled_d: !!document.getElementById("lo-f-end")?.checked,
+      enabled_e: !!document.getElementById("lo-f-ene")?.checked,
+      e_fc1_enabled: !!document.getElementById("lo-f-efc1")?.checked,
+      e_fc2_enabled: !!document.getElementById("lo-f-efc2")?.checked,
+      e_shadow_only: !!document.getElementById("lo-f-eshadow")?.checked,
+      sleeve_e_max_pos: parseInt(document.getElementById("lo-f-emax")?.value || "3", 10),
+      e_risk_per_trade: (Number(document.getElementById("lo-f-erpt")?.value) || 0.5) / 100,
+      e_min_qv12_usd: (Number(document.getElementById("lo-f-eqv12")?.value) || 5.0) * 1e6,
+      e_max_hold_hours: parseInt(document.getElementById("lo-f-ehold")?.value || "24", 10),
+      e_fc1_tp_rr: Number(document.getElementById("lo-f-efc1tp")?.value) || 1.3,
+      e_fc2_max_funding_bp: Number(document.getElementById("lo-f-efc2fund")?.value ?? -10.0),
+      e_fc2_tp_rr: Number(document.getElementById("lo-f-efc2tp")?.value) || 1.4,
     };
     ctx.runAction("/api/limitoco/config", payload, "配置已保存");
   });

@@ -384,6 +384,7 @@ impl LimitOcoState {
             ("B", self.config.sleeve_b_max_pos),
             ("C", self.config.sleeve_c_max_pos),
             ("D", self.config.sleeve_d_max_pos),
+            ("E", self.config.sleeve_e_max_pos),
         ] {
             let mut trades_n = 0usize;
             let mut wins_n = 0usize;
@@ -607,7 +608,7 @@ impl LimitOcoState {
         is_intrabar: bool,
     ) -> Option<f64> {
         let lim = pend.limit_px;
-        let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
+        let abc_open = self.positions.values().filter(|p| p.is_abc_pool()).count();
         let slv_pos_n = self.positions.values().filter(|p| p.sleeve == pend.sleeve).count();
         let slv_same_n = self
             .positions

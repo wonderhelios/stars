@@ -3,7 +3,8 @@
 use super::universe::{prepare_closed_series, rank_universe};
 use crate::limitoco::signals::{
     apply_a_sniper_4f, apply_oi_filter_and_scale, build_btc_regime, detect_sleeve_a,
-    detect_sleeve_b, detect_sleeve_c, detect_sleeve_d, ema_vec, snap_hour, strict_funding_sum,
+    detect_sleeve_b, detect_sleeve_c, detect_sleeve_d, detect_sleeve_e, ema_vec, snap_hour,
+    strict_funding_sum,
 };
 use crate::limitoco::{
     Bar1h, LimitOcoState, OiMetricsSnapshot, OpenPosition, PendingOrder, SignalOrder,
@@ -108,7 +109,7 @@ impl LimitOcoState {
             pos.hold_bars += 1;
 
             if let Some(fev) = funding_by_sym.get(&sym) {
-                let (f_sum, next_fund_ts) = if pos.is_ema_trailing() {
+                let (f_sum, next_fund_ts) = if pos.is_ema_trailing() || pos.sleeve == "E" {
                     let to_h = snap_hour(bar_close_ms);
                     (strict_funding_sum(fev, pos.last_fund_ts, to_h), to_h)
                 } else {
@@ -339,7 +340,7 @@ impl LimitOcoState {
         } else if self.daily_breaker_active {
             self.funnel.breaker_skipped += 1;
         } else {
-            let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
+            let abc_open = self.positions.values().filter(|p| p.is_abc_pool()).count();
             if abc_open < self.config.max_total_positions {
                 // Sleeve A
             if self.config.enabled_a
@@ -649,6 +650,172 @@ impl LimitOcoState {
                     );
                     self.positions.insert(sig.symbol.clone(), pos_obj);
                 }
+            }
+
+            // Sleeve E (V3.7 New-Listing 0.5~14d Dual-Regime FC1 Short + FC2 Squeeze Long — independent 3-slot & 0.5%R budget)
+            let mut e_open = self.positions.values().filter(|p| p.sleeve == "E").count();
+            if self.config.enabled_e
+                && (self.config.e_fc1_enabled || self.config.e_fc2_enabled)
+                && e_open < self.config.sleeve_e_max_pos
+                && equity > 0.0
+            {
+                let mut cands = Vec::new();
+                for (sym, (s_bars, ind, idx)) in &sliced {
+                    if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                        continue;
+                    }
+                    if self.cooldowns.get(&format!("E:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                        continue;
+                    }
+                    let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                    let onboard = self.onboard_by_sym.get(sym).copied().unwrap_or(0);
+                    let has_spot = self.spot_syms.contains(sym);
+                    let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                    let (sig, tag) = detect_sleeve_e(
+                        sym,
+                        cls,
+                        onboard,
+                        has_spot,
+                        s_bars,
+                        ind,
+                        fev,
+                        *idx,
+                        &self.config,
+                    );
+                    self.record_funnel_tag("E", tag);
+                    if let Some(s) = sig {
+                        cands.push(s);
+                    }
+                }
+                cands.sort_by(|a, b| {
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.symbol.cmp(&b.symbol))
+                });
+                let mut e_gross: f64 = self
+                    .positions
+                    .values()
+                    .filter(|p| p.sleeve == "E")
+                    .map(|p| p.notional)
+                    .sum();
+                let size_base = if self.config.compounding { equity } else { self.capital };
+                for sig in cands {
+                    if e_open >= self.config.sleeve_e_max_pos {
+                        break;
+                    }
+                    if self.positions.contains_key(&sig.symbol) || self.pending.contains_key(&sig.symbol) {
+                        continue;
+                    }
+                    let entry_px = live_marks
+                        .and_then(|m| m.get(&sig.symbol).copied())
+                        .filter(|&v| v > 0.0)
+                        .unwrap_or(sig.signal_close);
+                    let sl_dist = sig.sl_pct;
+                    let tp_dist = sig.tp_pct;
+                    if entry_px <= 0.0
+                        || sl_dist < self.config.e_min_sl_pct
+                        || sl_dist > self.config.e_max_sl_pct
+                    {
+                        continue;
+                    }
+                    let e_rm = if sig.risk_mult.is_finite() { sig.risk_mult.clamp(0.0, 2.0) } else { 1.0 };
+                    if e_rm <= 0.0 {
+                        continue;
+                    }
+                    let risk_usd = size_base * self.config.e_risk_per_trade * e_rm;
+                    let raw_notional = risk_usd / sl_dist;
+                    let notional = raw_notional.min(size_base * self.config.e_max_pos_lev);
+                    if notional < self.config.e_min_eff_r * raw_notional {
+                        self.funnel.e_ant_blocked += 1;
+                        continue;
+                    }
+                    if e_gross + notional > equity * self.config.e_max_gross_lev
+                        || gross_notional + notional > equity * self.config.max_total_gross_lev
+                    {
+                        continue;
+                    }
+                    let sl_px = entry_px * (1.0 - (sig.side as f64) * sl_dist);
+                    let tp_px = entry_px * (1.0 + (sig.side as f64) * tp_dist);
+                    if sl_px <= 0.0 || tp_px <= 0.0 {
+                        continue;
+                    }
+                    let qty = notional / entry_px;
+                    let efee = notional * self.config.time_exit_cost;
+                    self.cash -= efee;
+                    self.total_fees += efee;
+                    e_gross += notional;
+                    gross_notional += notional;
+                    e_open += 1;
+                    self.funnel.e_entered += 1;
+
+                    let side_cn = if sig.side == 1 { "做多" } else { "做空" };
+                    let pos_obj = OpenPosition {
+                        sleeve: "E".into(),
+                        symbol: sig.symbol.clone(),
+                        asset_class: "crypto".into(),
+                        side: sig.side,
+                        entry_ts: bar_close_ms,
+                        last_fund_ts: snap_hour(bar_close_ms),
+                        entry_px,
+                        mark_px: entry_px,
+                        qty,
+                        orig_qty: qty,
+                        notional,
+                        risk_usd: notional * sl_dist,
+                        sl_px,
+                        tp_px,
+                        tp2_px: 0.0,
+                        tp1_frac: 1.0,
+                        tp1_qty: qty,
+                        tp2_qty: 0.0,
+                        sl_pct: sl_dist * 100.0,
+                        tp_pct: tp_dist * 100.0,
+                        max_hold_bars: sig.max_hold_bars,
+                        max_hold_hours: sig.max_hold_bars,
+                        hold_bars: 0,
+                        hold_hours: 0,
+                        fee_usd: efee,
+                        funding_usd: 0.0,
+                        unreal_pnl: 0.0,
+                        unreal_r: 0.0,
+                        progress_pct: 0.0,
+                        reason: sig.reason.clone(),
+                        sl_order_id: None,
+                        tp_order_id: None,
+                        tp2_order_id: None,
+                        tp1_filled: false,
+                        tp2_filled: false,
+                        tp1_fill_px: 0.0,
+                        tp1_filled_qty: 0.0,
+                        partial_realized_pnl: 0.0,
+                        partial_exit_fee: 0.0,
+                        ema_exit_px: 0.0,
+                        ema_exit_period: 0,
+                        ema_min_hold: 0,
+                        is_live: false,
+                    };
+                    self.log_event(
+                        bar_close_ms,
+                        "FILL",
+                        &sig.symbol,
+                        "E",
+                        format!(
+                            "[E] {} {} 市价开仓 @ {:.6} · 名义 ${:.0} · SL {:.6} (-{:.1}%) / TP {:.6} (+{:.1}%) · 最长{}h ({})",
+                            sig.symbol,
+                            side_cn,
+                            entry_px,
+                            notional,
+                            sl_px,
+                            sl_dist * 100.0,
+                            tp_px,
+                            tp_dist * 100.0,
+                            sig.max_hold_bars,
+                            sig.reason
+                        ),
+                    );
+                    self.positions.insert(sig.symbol.clone(), pos_obj);
+                }
                 let _ = gross_notional;
             }
         }
@@ -786,7 +953,7 @@ impl LimitOcoState {
             return out;
         }
 
-        let abc_open = self.positions.values().filter(|p| p.sleeve != "D").count();
+        let abc_open = self.positions.values().filter(|p| p.is_abc_pool()).count();
         if abc_open < self.config.max_total_positions {
             // Sleeve A
         if self.config.enabled_a
@@ -903,6 +1070,51 @@ impl LimitOcoState {
             }
             cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.symbol.cmp(&b.symbol)));
             out.extend(cands.into_iter().take(self.config.sleeve_d_max_pos));
+        }
+
+        // Sleeve E (V3.7 New-Listing 0.5~14d Dual-Regime FC1 Short + FC2 Squeeze Long — independent 3-slot cap)
+        if self.config.enabled_e
+            && (self.config.e_fc1_enabled || self.config.e_fc2_enabled)
+            && self.positions.values().filter(|p| p.sleeve == "E").count() < self.config.sleeve_e_max_pos
+        {
+            let mut cands = Vec::new();
+            for (sym, (s_bars, ind, idx)) in &sliced {
+                if self.positions.contains_key(sym) || self.pending.contains_key(sym) {
+                    continue;
+                }
+                if out.iter().any(|x| x.symbol == *sym) {
+                    continue;
+                }
+                if self.cooldowns.get(&format!("E:{sym}")).copied().unwrap_or(0) > bar_close_ms {
+                    continue;
+                }
+                let cls = asset_class_by_sym.get(sym).map(|s| s.as_str()).unwrap_or("crypto");
+                let onboard = self.onboard_by_sym.get(sym).copied().unwrap_or(0);
+                let has_spot = self.spot_syms.contains(sym);
+                let fev = funding_by_sym.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
+                let (sig, tag) = detect_sleeve_e(
+                    sym,
+                    cls,
+                    onboard,
+                    has_spot,
+                    s_bars,
+                    ind,
+                    fev,
+                    *idx,
+                    &self.config,
+                );
+                self.record_funnel_tag("E", tag);
+                if let Some(s) = sig {
+                    cands.push(s);
+                }
+            }
+            cands.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.symbol.cmp(&b.symbol))
+            });
+            out.extend(cands.into_iter().take(self.config.sleeve_e_max_pos));
         }
 
         out

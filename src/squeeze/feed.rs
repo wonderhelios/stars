@@ -59,7 +59,7 @@ pub async fn step_once_with_peer_lock(
         if need_hourly_scan {
             let mut cache = MarketDataCache::load(&cache_path);
             if now - cache.exchange_updated_ms > 6 * HOUR_MS || cache.eligible.is_empty() {
-                let (el, flts, tot, ex_st) = fetch_exchange_universe(&client, &base).await?;
+                let (el, flts, _ob, tot, ex_st) = fetch_exchange_universe(&client, &base).await?;
                 cache.eligible = el;
                 cache.filters = flts;
                 cache.total_perps = tot;

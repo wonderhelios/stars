@@ -1,6 +1,6 @@
 //! Shared strictly-causal bar slicing, Top-80/Top-150 universe ranking, preview/radar updates, and funnel counters.
 
-use crate::limitoco::signals::{build_candidate_radar, compute_indicators, SeriesIndicators};
+use crate::limitoco::signals::{build_candidate_radar_with_meta, compute_indicators, SeriesIndicators};
 use crate::limitoco::{
     Bar1h, BtcRegime, LimitOcoConfig, LimitOcoState, UniversePreviewRow, COMMODITY_SYMBOLS,
 };
@@ -97,7 +97,7 @@ impl LimitOcoState {
                 });
             }
         }
-        let (radar, radar_ready, radar_near) = build_candidate_radar(
+        let (radar, radar_ready, radar_near) = build_candidate_radar_with_meta(
             &ranked.top_liquid,
             &ranked.top_d_crypto,
             sliced,
@@ -107,6 +107,9 @@ impl LimitOcoState {
             &self.positions,
             &self.pending,
             &self.cooldowns,
+            &self.onboard_by_sym,
+            &self.spot_syms,
+            asset_class_by_sym,
             bar_close_ms,
         );
         self.universe.liquid_count = ranked.top_liquid.len();
@@ -140,6 +143,11 @@ impl LimitOcoState {
             ("D", "d_interval_blocked") => { self.funnel.d_raw_breakout += 1; self.funnel.d_interval_blocked += 1; }
             ("D", "d_sl_rejected") => { self.funnel.d_raw_breakout += 1; self.funnel.d_sl_rejected += 1; }
             ("D", "ok") => { self.funnel.d_raw_breakout += 1; }
+            ("E", "e_spot_blocked") => { self.funnel.e_raw_break += 1; self.funnel.e_spot_blocked += 1; }
+            ("E", "e_fund_blocked") => { self.funnel.e_raw_break += 1; self.funnel.e_fund_blocked += 1; }
+            ("E", "e_qv_blocked") => { self.funnel.e_raw_break += 1; self.funnel.e_qv_blocked += 1; }
+            ("E", "e_sl_rejected") => { self.funnel.e_raw_break += 1; self.funnel.e_sl_rejected += 1; }
+            ("E", "ok") => { self.funnel.e_raw_break += 1; }
             _ => {}
         }
     }

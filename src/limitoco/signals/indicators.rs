@@ -217,6 +217,65 @@ pub(crate) fn align_last_funding_strict(open_times: &[i64], funding_events: &[(i
     out
 }
 
+/// Causal 12-bar simple-mean True Range (`ATR_12h`) at `idx`, matching Track C (`engine_track_c.py` L120-127).
+pub(crate) fn atr12_simple_at(bars: &[Bar1h], idx: usize) -> f64 {
+    if bars.is_empty() || idx >= bars.len() {
+        return 0.0;
+    }
+    let w = (idx + 1).min(12);
+    let start = idx + 1 - w;
+    let mut sum = 0.0;
+    for k in start..=idx {
+        let b = &bars[k];
+        let tr = if k == 0 {
+            b.high - b.low
+        } else {
+            let pc = bars[k - 1].close;
+            (b.high - b.low).max((b.high - pc).abs()).max((b.low - pc).abs())
+        };
+        sum += tr.max(0.0);
+    }
+    sum / (w as f64)
+}
+
+/// Causal trailing `win`-bar quote-volume sum ending at `idx` (`qv12` when `win = 12`).
+pub(crate) fn trailing_qv_sum_at(bars: &[Bar1h], idx: usize, win: usize) -> f64 {
+    if bars.is_empty() || idx >= bars.len() || win == 0 {
+        return 0.0;
+    }
+    let w = (idx + 1).min(win);
+    let start = idx + 1 - w;
+    bars[start..=idx].iter().map(|b| b.quote_volume.max(0.0)).sum()
+}
+
+/// Strictly `< bar_close` hour-snapped settled funding rate (`snap_hour(fts) < bar_open_ms + HOUR_MS`),
+/// matching `engine_track_c.py` (`last_fund_lt_close`). Returns `None` if no funding settled yet.
+pub(crate) fn strict_last_funding_lt_close(bar_open_ms: i64, funding_events: &[(i64, f64)]) -> Option<f64> {
+    if funding_events.is_empty() {
+        return None;
+    }
+    let b_close = bar_open_ms + HOUR_MS;
+    let mut latest_sh = i64::MIN;
+    let mut by_h: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
+    for &(t, r) in funding_events {
+        if !r.is_finite() {
+            continue;
+        }
+        let sh = snap_hour(t);
+        if sh < b_close {
+            *by_h.entry(sh).or_insert(0.0) += r;
+            if sh > latest_sh {
+                latest_sh = sh;
+            }
+        }
+    }
+    if latest_sh == i64::MIN {
+        None
+    } else {
+        by_h.get(&latest_sh).copied()
+    }
+}
+
 pub fn compute_indicators(
     bars: &[Bar1h],
     funding_events: &[(i64, f64)],

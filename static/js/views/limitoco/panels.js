@@ -273,6 +273,9 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
     const dGate = !cfg.enabled_d
       ? "已关闭"
       : `Top-${cfg.d_top_n_liquid ?? 150} 扫描中 (费率≤${Number(cfg.d_max_funding_bp ?? -0.75).toFixed(2)}bp · ${cfg.d_only_8h_funding !== false ? "8h" : "全周期"} · EMA${cfg.d_ema_exit_period ?? 18})`;
+    const eGate = cfg.enabled_e === false
+      ? "已关闭"
+      : `${cfg.e_shadow_only ? "影子观察" : "0.5~14d新币扫描"} (${[cfg.e_fc1_enabled !== false ? "FC1现货破18h低空" : "", cfg.e_fc2_enabled !== false ? `FC2≤${Number(cfg.e_fc2_max_funding_bp ?? -10).toFixed(0)}bp轧空多` : ""].filter(Boolean).join("+") || "子策略全关"} · ${cfg.e_max_hold_hours ?? 24}h)`;
     const readyN = Number(uni.radar_ready_count) || 0;
     const nearN = Number(uni.radar_near_count) || 0;
     const blockedN = Math.max(0, radarList.length - readyN - nearN);
@@ -286,6 +289,8 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
           <span>策略 C：<b class="${btc.crash_guard_active && cfg.enabled_c ? "pos" : ""}">${esc(cGate)}</b></span>
           <span class="sep">·</span>
           <span>策略 D：<b style="color:var(--purple)">${esc(dGate)}</b></span>
+          <span class="sep">·</span>
+          <span>策略 E：<b style="color:var(--cyan)">${esc(eGate)}</b></span>
         </span>
         <span class="mono muted" style="font-size:12px">达标 ${readyN} · 逼近 ${nearN} · 拦截 ${blockedN}</span>
       </div>
@@ -341,6 +346,7 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
           <button type="button" data-f="B" class="${ctx.tradeFilter === "B" ? "active" : ""}">策略 B</button>
           <button type="button" data-f="C" class="${ctx.tradeFilter === "C" ? "active" : ""}">策略 C</button>
           <button type="button" data-f="D" class="${ctx.tradeFilter === "D" ? "active" : ""}">策略 D</button>
+          <button type="button" data-f="E" class="${ctx.tradeFilter === "E" ? "active" : ""}">策略 E</button>
         </div>
       </div>
       ${tradesPage.rows.length ? `

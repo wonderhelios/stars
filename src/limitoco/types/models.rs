@@ -176,6 +176,11 @@ pub struct OpenPosition {
 }
 
 impl OpenPosition {
+    /// True for Sleeves A / B / C which share `max_total_positions` (5); false for independent Sleeves D and E.
+    pub fn is_abc_pool(&self) -> bool {
+        !matches!(self.sleeve.as_str(), "D" | "E")
+    }
+
     pub fn is_ema_trailing(&self) -> bool {
         self.sleeve == "D" || self.ema_exit_period > 0
     }
@@ -397,6 +402,20 @@ pub struct SignalFunnel {
     pub d_oi_blocked: u64,
     #[serde(default)]
     pub d_entered: u64,
+    #[serde(default)]
+    pub e_raw_break: u64,
+    #[serde(default)]
+    pub e_spot_blocked: u64,
+    #[serde(default)]
+    pub e_fund_blocked: u64,
+    #[serde(default)]
+    pub e_qv_blocked: u64,
+    #[serde(default)]
+    pub e_sl_rejected: u64,
+    #[serde(default)]
+    pub e_ant_blocked: u64,
+    #[serde(default)]
+    pub e_entered: u64,
     pub filled: u64,
     pub expired: u64,
     pub runaway: u64,

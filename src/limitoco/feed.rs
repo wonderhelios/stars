@@ -27,6 +27,10 @@ pub(crate) struct MarketDataCache {
     pub eligible: HashMap<String, String>,
     #[serde(default)]
     pub filters: HashMap<String, SymbolFilter>,
+    #[serde(default)]
+    pub onboard_ms: HashMap<String, i64>,
+    #[serde(default)]
+    pub spot_syms: HashSet<String>,
     pub total_perps: usize,
     pub excluded_stocks: usize,
     pub bars: HashMap<String, Vec<Bar1h>>,
@@ -193,13 +197,114 @@ pub(crate) async fn fetch_premium_marks(client: &reqwest::Client, base: &str) ->
     Ok(parse_premium_marks(&v))
 }
 
+pub(crate) fn spot_api_bases() -> Vec<String> {
+    if let Ok(custom) = std::env::var("BINANCE_SPOT_BASE") {
+        let trimmed = custom.trim().trim_end_matches('/').to_string();
+        if !trimmed.is_empty() {
+            return vec![trimmed];
+        }
+    }
+    vec![
+        "https://api.binance.com".into(),
+        "https://data-api.binance.vision".into(),
+    ]
+}
+
+/// Parse Spot `/api/v3/ticker/bookTicker` JSON (~425 KB) and resolve every Perp symbol in `eligible`
+/// that currently has an active (`bid > 0 && ask > 0`), price-parity-verified (`0.50 <= scaled_spot / perp_mark <= 2.0`)
+/// Binance `*USDT` Spot market (covering both direct `FOOUSDT` and scaled `1000FOOUSDT`/`1000000FOOUSDT`/`1MFOOUSDT`).
+pub(crate) fn resolve_active_spot_perp_symbols(
+    book_ticker_json: &Value,
+    eligible: &HashMap<String, String>,
+    mark_prices: &HashMap<String, f64>,
+) -> HashSet<String> {
+    let mut spot_mids: HashMap<String, f64> = HashMap::new();
+    if let Some(arr) = book_ticker_json.as_array() {
+        for item in arr {
+            let sym = item.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_uppercase();
+            if !sym.ends_with("USDT") {
+                continue;
+            }
+            let bid = item
+                .get("bidPrice")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let ask = item
+                .get("askPrice")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if bid > 0.0 && ask > 0.0 {
+                spot_mids.insert(sym, 0.5 * (bid + ask));
+            }
+        }
+    }
+
+    let mut matched_perps = HashSet::new();
+    for sym in eligible.keys() {
+        let p_mark = mark_prices.get(sym).copied().unwrap_or(0.0);
+        // 1) Direct symbol match (e.g. `MOVEUSDT` or `1000CATUSDT` listed directly on Spot)
+        if let Some(&s_mid) = spot_mids.get(sym) {
+            if p_mark <= 0.0 || ((s_mid / p_mark) >= 0.50 && (s_mid / p_mark) <= 2.0) {
+                matched_perps.insert(sym.clone());
+                continue;
+            }
+        }
+        // 2) Denomination-scaled match (`1000000FOOUSDT` -> `FOOUSDT` * 1e6, `1MFOOUSDT` -> * 1e6, `1000FOOUSDT` -> * 1e3)
+        let scaled_cand = if let Some(rest) = sym.strip_prefix("1000000") {
+            Some((rest, 1_000_000.0))
+        } else if let Some(rest) = sym.strip_prefix("1M") {
+            Some((rest, 1_000_000.0))
+        } else {
+            sym.strip_prefix("1000").map(|rest| (rest, 1_000.0))
+        };
+        if let Some((base_usdt, mult)) = scaled_cand {
+            if let Some(&s_mid) = spot_mids.get(base_usdt) {
+                if p_mark > 0.0 {
+                    let ratio = (s_mid * mult) / p_mark;
+                    if (0.50..=2.0).contains(&ratio) {
+                        matched_perps.insert(sym.clone());
+                    }
+                }
+            }
+        }
+    }
+    matched_perps
+}
+
+pub(crate) async fn fetch_spot_usdt_symbols(
+    client: &reqwest::Client,
+    eligible: &HashMap<String, String>,
+    mark_prices: &HashMap<String, f64>,
+) -> Result<HashSet<String>> {
+    let mut last_err = None;
+    for base in spot_api_bases() {
+        let url = format!("{base}/api/v3/ticker/bookTicker");
+        match get_json_retry(client, &url).await {
+            Ok(v) => {
+                let resolved = resolve_active_spot_perp_symbols(&v, eligible, mark_prices);
+                if !resolved.is_empty() {
+                    return Ok(resolved);
+                }
+                last_err = Some(anyhow::anyhow!("Spot bookTicker 返回有效 USDT 现货为空 ({base})"));
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Spot bookTicker 拉取失败")))
+}
+
 pub(crate) async fn fetch_exchange_universe(
     client: &reqwest::Client,
     base: &str,
-) -> Result<(HashMap<String, String>, HashMap<String, SymbolFilter>, usize, usize)> {
+) -> Result<(HashMap<String, String>, HashMap<String, SymbolFilter>, HashMap<String, i64>, usize, usize)> {
     let v = get_json_retry(client, &format!("{base}/fapi/v1/exchangeInfo")).await?;
     let mut eligible = HashMap::new();
     let mut filters = HashMap::new();
+    let mut onboard_ms = HashMap::new();
     let mut total_perps = 0usize;
     let mut excluded_stocks = 0usize;
     if let Some(arr) = v.get("symbols").and_then(|x| x.as_array()) {
@@ -214,15 +319,19 @@ pub(crate) async fn fetch_exchange_universe(
             if cls == "crypto" || cls == "commodity" {
                 if let Some(sym) = s.get("symbol").and_then(|x| x.as_str()) {
                     let up = sym.to_uppercase();
+                    let ob = s.get("onboardDate").and_then(|x| x.as_i64()).unwrap_or(0);
                     eligible.insert(up.clone(), cls.into());
-                    filters.insert(up, parse_symbol_filter(s));
+                    filters.insert(up.clone(), parse_symbol_filter(s));
+                    if ob > 0 {
+                        onboard_ms.insert(up, ob);
+                    }
                 }
             } else if cls == "stock" {
                 excluded_stocks += 1;
             }
         }
     }
-    Ok((eligible, filters, total_perps, excluded_stocks))
+    Ok((eligible, filters, onboard_ms, total_perps, excluded_stocks))
 }
 
 pub(crate) async fn fetch_24h_qv(client: &reqwest::Client, base: &str) -> Result<HashMap<String, f64>> {
@@ -427,14 +536,38 @@ pub async fn step_once_with_peer_lock(
 
         if need_hourly_scan {
             let mut cache = MarketDataCache::load(&cache_path);
-            if now - cache.exchange_updated_ms > 6 * HOUR_MS || cache.eligible.is_empty() || cache.filters.is_empty() {
-                let (el, flts, tot, ex_st) = fetch_exchange_universe(&client, &base).await?;
+            let need_ex_refresh = now - cache.exchange_updated_ms > 6 * HOUR_MS
+                || cache.eligible.is_empty()
+                || cache.filters.is_empty()
+                || cache.onboard_ms.is_empty();
+            if need_ex_refresh {
+                let (el, flts, ob_map, tot, ex_st) = fetch_exchange_universe(&client, &base).await?;
                 cache.eligible = el;
                 cache.filters = flts;
+                cache.onboard_ms = ob_map;
                 cache.total_perps = tot;
                 cache.excluded_stocks = ex_st;
                 cache.exchange_updated_ms = now;
             }
+            if state.config.enabled_e && (need_ex_refresh || cache.spot_syms.is_empty()) {
+                match fetch_spot_usdt_symbols(&client, &cache.eligible, &mark_prices).await {
+                    Ok(spots) if !spots.is_empty() => {
+                        cache.spot_syms = spots;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        state.log_event(
+                            now,
+                            "WARN",
+                            "",
+                            "E",
+                            format!("[E] 拉取币安现货列表失败({e})，回退本地现货缓存 ({} 个)", cache.spot_syms.len()),
+                        );
+                    }
+                }
+            }
+            state.onboard_by_sym = cache.onboard_ms.clone();
+            state.spot_syms = cache.spot_syms.clone();
             state.universe.total_perps = cache.total_perps;
             state.universe.excluded_stocks = cache.excluded_stocks;
             state.universe.eligible_count = cache.eligible.len();
@@ -465,6 +598,19 @@ pub async fn step_once_with_peer_lock(
             }
             for s in state.pending.keys() {
                 targets.insert(s.clone());
+            }
+            if state.config.enabled_e {
+                let max_age_ms = ((state.config.e_fc1_age_max_h.max(state.config.e_fc2_age_max_h) + 24.0) as i64) * HOUR_MS;
+                let min_qv24_watch = (state.config.e_min_qv12_usd * 0.5).max(1_000_000.0);
+                for (sym, cls) in &cache.eligible {
+                    if cls == "crypto" && !matches!(sym.as_str(), "BTCUSDT" | "ETHUSDT") {
+                        let ob = cache.onboard_ms.get(sym).copied().unwrap_or(0);
+                        let qv = qv24.get(sym).copied().unwrap_or(0.0);
+                        if ob > 0 && cur_hour_open >= ob && (cur_hour_open - ob) <= max_age_ms && qv >= min_qv24_watch {
+                            targets.insert(sym.clone());
+                        }
+                    }
+                }
             }
 
             let sem = Arc::new(Semaphore::new(6));
