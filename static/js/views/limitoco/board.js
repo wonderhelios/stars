@@ -327,12 +327,91 @@ export function renderBoardView(ctx) {
 }
 
 export function renderMarketsView(ctx) {
-  const { root, data: d } = ctx;
+  const { root, data: d, collector: col } = ctx;
   const fn = d.funnel || {};
   const uni = d.universe || {};
   const rows = uni.top80_preview || [];
+  const wsAgeSec = col?.last_ws_msg_ms ? Math.max(0, Math.floor((Date.now() - col.last_ws_msg_ms) / 1000)) : null;
+  const basisAgeSec = col?.last_basis_poll_ms ? Math.max(0, Math.floor((Date.now() - col.last_basis_poll_ms) / 1000)) : null;
+  const recentLiqs = (col?.recent_liquidations || []).slice(0, 8);
+  const topBasis = (col?.top_basis_extremes || []).slice(0, 6);
 
   root.innerHTML = `
+    ${col ? `
+      <div class="ap-card" style="margin-bottom:14px;padding:14px 16px">
+        <div class="ap-hero-top" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+          <div>
+            <span class="ap-eyebrow">高频研究数据采集器 · 实时爆仓流 + 期现基差 (${col.poll_interval_secs || 15}s)</span>
+            <div class="mono muted" style="font-size:12px;margin-top:2px">
+              目录 ${esc(col.data_dir || "—")} · 磁盘 ${fmtNum(col.total_disk_mb || 0, 2)} MB (${(col.files || []).length} 文件 · 自动 gzip 保留 ${col.keep_days || 90} 天)
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span class="pill ${col.ws_connected ? "pos" : "warn"}">
+              WS ${col.ws_connected ? `在线${wsAgeSec != null ? ` · ${wsAgeSec}s前` : ""}` : "重连中"} · 标记 ${col.ws_tracked_marks || 0}
+            </span>
+            <span class="pill ${basisAgeSec != null && basisAgeSec <= 45 ? "blue" : "warn"}">
+              期现配对 ${col.spot_pairs_matched || 0}/${col.perp_books_tracked || 0}${basisAgeSec != null ? ` · ${basisAgeSec}s前` : ""}
+            </span>
+          </div>
+        </div>
+
+        <section class="ap-funnel-strip" style="margin-bottom:${recentLiqs.length || topBasis.length ? "12px" : "0"}">
+          <div class="ap-funnel-tile"><span>今日强平笔数</span><strong>${col.liq_events_today || 0} <span class="muted" style="font-size:11px">/ 总${col.liq_events_total || 0}</span></strong></div>
+          <div class="ap-funnel-tile"><span>今日多单爆仓</span><strong class="neg">${fmtUsd(col.liq_long_usd_today || 0, 0)}</strong></div>
+          <div class="ap-funnel-tile"><span>今日空单爆仓</span><strong class="pos">${fmtUsd(col.liq_short_usd_today || 0, 0)}</strong></div>
+          <div class="ap-funnel-tile"><span>今日基差快照行</span><strong>${col.basis_rows_today || 0}</strong></div>
+          <div class="ap-funnel-tile"><span>WS 重连次数</span><strong>${col.ws_reconnects || 0}</strong></div>
+        </section>
+
+        ${topBasis.length ? `
+          <div style="font-size:12px;margin-bottom:${recentLiqs.length ? "10px" : "0"}">
+            <span class="muted">实时最大期现基差偏离：</span>
+            ${topBasis.map((b) => {
+              const bp = b.basis_spot_bps ?? b.basis_index_bps ?? 0;
+              return `<span class="mono" style="margin-right:10px"><b>${esc(b.sym.replace("USDT", ""))}</b> <span class="${signCls(bp)}">${bp >= 0 ? "+" : ""}${fmtNum(bp, 1)}bp</span> <span class="muted">(费${b.funding_bp >= 0 ? "+" : ""}${fmtNum(b.funding_bp, 1)}bp)</span></span>`;
+            }).join("")}
+          </div>
+        ` : ""}
+
+        ${recentLiqs.length ? `
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>标的</th>
+                  <th>强平类型</th>
+                  <th>成交价</th>
+                  <th>强平额</th>
+                  <th>较现货偏离</th>
+                  <th>60s 累计爆仓</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${recentLiqs.map((r) => {
+                  const isLongLiq = r.pos_side === "LONG_LIQ";
+                  const disBp = r.liq_vs_spot_bps ?? r.liq_vs_index_bps;
+                  const cas60 = isLongLiq ? r.liq_long_60s_usd : r.liq_short_60s_usd;
+                  return `
+                    <tr>
+                      <td class="mono muted">${esc(fmtBj(r.trade_ts || r.ts))}</td>
+                      <td class="mono"><b>${esc(r.sym.replace("USDT", ""))}</b>${r.pit_rank ? ` <span class="muted">#${r.pit_rank}</span>` : ""}</td>
+                      <td><span class="pill ${isLongLiq ? "neg" : "pos"}">${isLongLiq ? "多单爆仓" : "空单爆仓"}</span></td>
+                      <td class="mono">${fmtPx(r.avg_px || r.px)}</td>
+                      <td class="mono"><b>${fmtUsd(r.usd, 0)}</b></td>
+                      <td class="mono ${disBp != null ? signCls(disBp) : "muted"}">${disBp != null ? `${disBp >= 0 ? "+" : ""}${fmtNum(disBp, 1)}bp` : "—"}</td>
+                      <td class="mono muted">${fmtUsd(cas60 || 0, 0)}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="mono muted" style="font-size:12px">正在实时监听全市场强平流（有强平发生时毫秒级落盘）…</div>`}
+      </div>
+    ` : ""}
+
     <div class="ap-page-head">
       <div>
         <h1 class="ap-page-title">Top-${uni.liquid_count || 80} 流动性市场</h1>

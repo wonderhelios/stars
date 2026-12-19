@@ -36,6 +36,7 @@ mod web_tests {
             squeeze_live_path: Arc::new(squeeze_live_path),
             squeeze_gate: Arc::new(Mutex::new(())),
             live_marks: Arc::new(Mutex::new((0, std::collections::HashMap::new()))),
+            collector: crate::collector::CollectorHandle::new_disabled_for_test(dir.join("collector")),
         };
         (st, dir)
     }
@@ -85,12 +86,31 @@ mod web_tests {
         }
 
         // Protected API rejects missing token
-        let unauth = app
+        for ep in ["/api/limitoco", "/api/collector"] {
+            let unauth = app
+                .clone()
+                .oneshot(Request::builder().uri(ep).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // `/api/collector` authorized request returns telemetry JSON
+        let col_resp = app
             .clone()
-            .oneshot(Request::builder().uri("/api/limitoco").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/collector")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(col_resp.status(), StatusCode::OK);
+        let col_v = read_json(col_resp).await;
+        assert_eq!(col_v["enabled"], false);
+        assert_eq!(col_v["poll_interval_secs"], 15);
 
         // Authorized request succeeds
         let auth = app

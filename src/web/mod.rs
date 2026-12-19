@@ -30,6 +30,8 @@ pub struct AppState {
     pub squeeze_gate: Arc<Mutex<()>>,
     /// Short-lived (5s) public Binance mark-price cache for real-time open-position PnL on UI refresh.
     pub live_marks: Arc<Mutex<(i64, HashMap<String, f64>)>>,
+    /// Independent 24/7 real-time liquidation & Spot-Perp basis collector.
+    pub collector: crate::collector::CollectorHandle,
 }
 
 impl AppState {
@@ -110,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         .route("/js/views/limitoco/settings.js", get(assets::js_view_limitoco_settings))
         .route("/js/views/squeeze.js", get(assets::js_view_squeeze))
         .route("/api/health", get(health))
+        .route("/api/collector", get(collector_status))
         .route("/api/limitoco", get(limitoco::limitoco_status))
         .route("/api/limitoco/config", get(limitoco::limitoco_config_get).post(limitoco::limitoco_config_save))
         .route("/api/limitoco/mode", post(limitoco::limitoco_switch_mode))
@@ -173,6 +176,10 @@ async fn require_auth(
 
 async fn health() -> &'static str {
     "ok"
+}
+
+async fn collector_status(axum::extract::State(state): axum::extract::State<AppState>) -> Response {
+    Json(state.collector.status_snapshot().await).into_response()
 }
 
 #[cfg(test)]

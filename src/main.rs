@@ -1,3 +1,4 @@
+mod collector;
 mod limitoco;
 mod scheduler;
 mod squeeze;
@@ -109,11 +110,16 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let collector_dir = collector::default_collector_dir(&shadow_path);
+    let collector_enabled = collector::collector_enabled_from_env();
+    let collector_handle = collector::CollectorHandle::new(collector_dir.clone(), collector_enabled);
+
     let mode_tag = initial_state.config.mode.clone();
     let sq_mode_tag = initial_squeeze.config.mode.clone();
+    let limitoco_arc = Arc::new(Mutex::new(initial_state));
     let state = AppState {
         auth_token,
-        limitoco: Arc::new(Mutex::new(initial_state)),
+        limitoco: limitoco_arc.clone(),
         shadow_path: Arc::new(shadow_path.clone()),
         live_path: Arc::new(live_path.clone()),
         limitoco_gate: Arc::new(Mutex::new(())),
@@ -122,9 +128,11 @@ async fn main() -> anyhow::Result<()> {
         squeeze_live_path: Arc::new(squeeze_live_path.clone()),
         squeeze_gate: Arc::new(Mutex::new(())),
         live_marks: Arc::new(Mutex::new((0, std::collections::HashMap::new()))),
+        collector: collector_handle.clone(),
     };
 
     scheduler::spawn_all(&state);
+    collector::spawn_collector(collector_handle, limitoco_arc);
 
     let app = web::router(state);
     let addr = std::env::var("STARS_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
@@ -132,9 +140,11 @@ async fn main() -> anyhow::Result<()> {
     let _ = sq_mode_tag;
     info!("stars Limit-OCO V3.3 Unified A+B+C+D (mode={mode_tag}) listening on http://{addr}");
     info!(
-        "limitoco shadow/live: {} | {}",
+        "limitoco shadow/live: {} | {} | collector(enabled={}): {}",
         shadow_path.display(),
-        live_path.display()
+        live_path.display(),
+        collector_enabled,
+        collector_dir.display()
     );
     axum::serve(listener, app).await?;
     Ok(())

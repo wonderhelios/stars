@@ -6,6 +6,7 @@ import { renderSettingsView } from "./limitoco/settings.js";
 export function createLimitOcoView() {
   let root = null;
   let data = null;
+  let collector = null;
   let tab = "board"; // board | markets | settings
   let subTab = "positions"; // positions | orders | radar | history | activity
   let range = "all";
@@ -61,7 +62,12 @@ export function createLimitOcoView() {
   }
 
   async function load() {
-    data = await apiGet("/api/limitoco");
+    const [limData, colData] = await Promise.all([
+      apiGet("/api/limitoco"),
+      tab === "markets" ? apiGet("/api/collector").catch(() => collector) : Promise.resolve(collector),
+    ]);
+    data = limData;
+    collector = colData;
     const foot = document.getElementById("foot-updated");
     const syncTs = Math.max(Number(data.last_live_sync_ms) || 0, Number(data.last_update) || 0);
     if (foot) foot.textContent = `同步于 ${fmtBj(syncTs || Date.now())}`;
@@ -113,6 +119,7 @@ export function createLimitOcoView() {
     return {
       get root() { return root; },
       get data() { return data; },
+      get collector() { return collector; },
       get subTab() { return subTab; },
       get range() { return range; },
       get tradeFilter() { return tradeFilter; },
@@ -154,6 +161,14 @@ export function createLimitOcoView() {
     },
     setTab(next) {
       tab = next;
+      if (tab === "markets") {
+        apiGet("/api/collector")
+          .then((c) => {
+            collector = c;
+            if (tab === "markets") render();
+          })
+          .catch(() => {});
+      }
       render();
     },
     async refresh() {
