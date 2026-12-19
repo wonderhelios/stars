@@ -501,6 +501,24 @@ impl LimitOcoState {
     }
 
 
+    /// 计算指定已收盘 `bar_ts` 的严格因果 BTC 3h 收益率；缺失或样本不足时返回 `0.0`。
+    pub(in crate::limitoco) fn closed_bar_btc_ret3h(
+        bar_ts: i64,
+        bars_by_sym: &HashMap<String, Vec<Bar1h>>,
+    ) -> f64 {
+        bars_by_sym
+            .get("BTCUSDT")
+            .and_then(|bars| {
+                let idx = bars.iter().rposition(|b| b.open_time_ms == bar_ts)?;
+                if idx >= 3 && bars[idx - 3].close > 1e-12 {
+                    Some(bars[idx].close / bars[idx - 3].close - 1.0)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0)
+    }
+
     /// 供实盘模式在每个整点收盘时评估闭盘离场信号：
     /// 1) 策略 D 的 EMA 趋势追踪离场与超时平仓 (`EMA18` / `TIME`)；
     /// 2) V3.5 策略 B 持仓浮亏遇 BTC 3h 急拉主动撤离 (`B_V_EXIT`)，仅在整点收盘窗口内 (`allow_b_evac`) 触发，防冷启动陈旧平仓。
@@ -512,17 +530,7 @@ impl LimitOcoState {
         allow_b_evac: bool,
     ) -> Vec<(String, String)> {
         let bar_close_ms = bar_ts + HOUR_MS;
-        let btc_ret3h = bars_by_sym
-            .get("BTCUSDT")
-            .and_then(|bars| {
-                let idx = bars.iter().rposition(|b| b.open_time_ms == bar_ts)?;
-                if idx >= 3 && bars[idx - 3].close > 1e-12 {
-                    Some(bars[idx].close / bars[idx - 3].close - 1.0)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0.0);
+        let btc_ret3h = Self::closed_bar_btc_ret3h(bar_ts, bars_by_sym);
         let b_evac_active = allow_b_evac && self.config.b_evac_triggered(btc_ret3h);
 
         let mut exits = Vec::new();

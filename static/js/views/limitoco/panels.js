@@ -243,17 +243,26 @@ export function renderSubPanel(ctx, posList, pendList, radarList, allTrades, eve
             ? "空头活跃"
             : "BTC震荡观望";
     const bSurgeThresh = Number(cfg.b_btc_surge_guard_pct ?? 0.02);
-    const bSurgeLabel = bSurgeThresh > 0 ? ` · BTC6h<+${(bSurgeThresh * 100).toFixed(1).replace(/\.0$/, "")}%` : "";
+    const bEvacThresh = Number(cfg.b_btc_3h_evac_pct ?? 0.025);
+    const b6hHit = bSurgeThresh > 0 && Number(btc.ret6h || 0) >= bSurgeThresh;
+    const b3hHit = bEvacThresh > 0 && Number(btc.ret3h || 0) >= bEvacThresh;
+    const bSurgeLabel = [
+      bSurgeThresh > 0 ? `BTC6h<+${(bSurgeThresh * 100).toFixed(1).replace(/\.0$/, "")}%` : "",
+      bEvacThresh > 0 ? `3h<+${(bEvacThresh * 100).toFixed(1).replace(/\.0$/, "")}%` : "",
+    ].filter(Boolean).join("/");
+    const bSurgeSuffix = bSurgeLabel ? ` · ${bSurgeLabel}` : "";
     const bRsiMin = Number(cfg.b_rsi2_min ?? 87.5);
     const bRsiLabel = bRsiMin.toFixed(1).replace(/\.0$/, "");
     const bCbMutexActive = cfg.b_cb_mutex_pause !== false && (btc.crash_guard_active || posList.some((p) => p.sleeve === "C"));
     const bGate = !cfg.enabled_b
       ? "已关闭"
       : btc.b_surge_guard_active
-        ? `BTC急拉避险暂停 (BTC6h ${fmtPct((btc.ret6h || 0) * 100, 1, true)})`
+        ? (!b6hHit && b3hHit
+            ? `BTC急拉避险暂停 (BTC3h ${fmtPct((btc.ret3h || 0) * 100, 1, true)})`
+            : `BTC急拉避险暂停 (BTC6h ${fmtPct((btc.ret6h || 0) * 100, 1, true)})`)
         : bCbMutexActive
           ? "CB暴跌互斥暂停 (持C或BTC≤-6%)"
-          : `扫描中 (72h≥+6% · RSI2≥${bRsiLabel} · 正费率${bSurgeLabel})`;
+          : `扫描中 (72h≥+6% · RSI2≥${bRsiLabel} · 正费率${bSurgeSuffix})`;
     const cDropPct = Math.round((Number(cfg.c_coin_drop24_pct ?? 0.10)) * 100);
     const cRsiMax = Math.round(Number(cfg.c_rsi2_max ?? 10));
     const cGate = !cfg.enabled_c

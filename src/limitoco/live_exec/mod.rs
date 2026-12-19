@@ -5,7 +5,7 @@ mod fills;
 mod reconcile;
 mod submit;
 
-use exits::execute_live_closed_bar_exits;
+use exits::{cancel_live_b_pending_on_evac, execute_live_closed_bar_exits};
 use reconcile::reconcile_live;
 use submit::submit_live_signals;
 
@@ -186,6 +186,12 @@ pub(in crate::limitoco) async fn step_live_hourly(
             state.evaluate_live_closed_bar_exits(latest_closed_bar_ts, bars_by_sym, allow_b_evac);
         if !closed_exits.is_empty() {
             execute_live_closed_bar_exits(state, &binance, closed_exits, filters, mark_prices, now).await;
+        }
+        if allow_b_evac {
+            let btc_ret3h = LimitOcoState::closed_bar_btc_ret3h(latest_closed_bar_ts, bars_by_sym);
+            if state.config.b_evac_triggered(btc_ret3h) {
+                cancel_live_b_pending_on_evac(state, &binance, btc_ret3h, now).await;
+            }
         }
     }
     let allow_new = state.config.running && is_new_bar && age_since_close <= LIVE_SIGNAL_WINDOW_MS;

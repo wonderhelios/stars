@@ -293,9 +293,15 @@ pub(crate) fn build_btc_regime(
         0.0
     };
     let crash_guard_active = cfg.btc_crash_guard_pct > 0.0 && ret24h <= -cfg.btc_crash_guard_pct;
-    let b_surge_guard_active = cfg.b_btc_surge_guard_pct > 0.0 && ret6h >= cfg.b_btc_surge_guard_pct;
+    let b_6h_surge = cfg.b_btc_surge_guard_pct > 0.0 && ret6h.is_finite() && ret6h >= cfg.b_btc_surge_guard_pct;
+    let b_surge_guard_active = cfg.b_surge_guard_triggered(ret3h, ret6h);
+    let b_guard_tag = if b_6h_surge {
+        format!("6h{:+.1}%", ret6h * 100.0)
+    } else {
+        format!("3h{:+.1}%", ret3h * 100.0)
+    };
     let label = if bull_ok && b_surge_guard_active {
-        format!("多头急拉 (A多允许 · B避险 6h{:+.1}%)", ret6h * 100.0)
+        format!("多头急拉 (A多允许 · B避险 {b_guard_tag})")
     } else if bull_ok {
         "多头趋势 (A多允许)".into()
     } else if short_ok && crash_guard_active {
@@ -307,11 +313,11 @@ pub(crate) fn build_btc_regime(
     } else if crash_guard_active && cfg.enabled_c {
         format!("暴跌防追空 (BTC24h {:+.1}% · C多激活)", ret24h * 100.0)
     } else if short_ok && b_surge_guard_active {
-        format!("空头反弹 (A空活跃 · B避险 6h{:+.1}%)", ret6h * 100.0)
+        format!("空头反弹 (A空活跃 · B避险 {b_guard_tag})")
     } else if short_ok {
         "空头趋势 (A空+B空活跃)".into()
     } else if b_surge_guard_active {
-        format!("震荡急拉 (B避险 6h{:+.1}%)", ret6h * 100.0)
+        format!("震荡急拉 (B避险 {b_guard_tag})")
     } else {
         "震荡过渡 (仅B空/观望)".into()
     };

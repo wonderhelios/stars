@@ -86,3 +86,41 @@ pub(super) async fn execute_live_closed_bar_exits(
     }
 }
 
+/// V3.6.3: 当整点收盘触发 `B_V_EXIT` (`BTC 3h >= b_btc_3h_evac_pct`) 时，主动撤销实盘在途未成交的策略 B GTX 挂单。
+/// 若交易所撤单返回失败（例如刚在数毫秒前成交），保留本地 `pending` 记录交由下轮 `reconcile_live` 对账补挂硬止损，杜绝裸仓竞态。
+pub(super) async fn cancel_live_b_pending_on_evac(
+    state: &mut LimitOcoState,
+    binance: &BinanceClient,
+    btc_ret3h: f64,
+    ts_ms: i64,
+) {
+    let b_pend_syms: Vec<(String, Option<i64>)> = state
+        .pending
+        .iter()
+        .filter(|(_, p)| p.sleeve == "B")
+        .map(|(s, p)| (s.clone(), p.exchange_order_id))
+        .collect();
+    for (sym, oid_opt) in b_pend_syms {
+        let cancelled_ok = match oid_opt {
+            Some(oid) => binance.cancel_order(&sym, oid).await.is_ok(),
+            None => true,
+        };
+        if cancelled_ok {
+            state.pending.remove(&sym);
+            state.funnel.expired += 1;
+            state.log_event(
+                ts_ms,
+                "EXPIRED",
+                &sym,
+                "B",
+                format!(
+                    "[B] {} 触发 BTC3h急拉避险 (BTC3h {:+.2}% ≥ {:.1}%)，已撤销实盘在途做空挂单",
+                    sym,
+                    btc_ret3h * 100.0,
+                    state.config.b_btc_3h_evac_pct * 100.0
+                ),
+            );
+        }
+    }
+}
+

@@ -3425,4 +3425,215 @@ mod tests {
         assert!((lpos.tp1_filled_qty - 6.0).abs() < 1e-12);
         assert!((lpos.tp1_fill_px - 122.0).abs() < 1e-9);
     }
+
+    #[test]
+    fn v363_b_evac_unifies_surge_guard_and_cancels_resting_b_pending() {
+        use crate::limitoco::signals::{build_btc_regime, build_candidate_radar};
+        use std::collections::BTreeMap;
+
+        // Reproduces the 2026-12-19 01:00 live incident:
+        // BTC dipped over [t-6..t-3] then V-rebounded +3.06% over [t-3..t] while net 6h return stayed +1.00% (< +2.0%).
+        let t0 = 1_760_000_000_000i64;
+        let n = 420usize;
+        let last = n - 1;
+        let mut cfg = LimitOcoConfig::default();
+        cfg.sanitize();
+        assert!((cfg.b_btc_surge_guard_pct - 0.02).abs() < 1e-12);
+        assert!((cfg.b_btc_3h_evac_pct - 0.025).abs() < 1e-12);
+
+        let mut btc_px = vec![50_000.0; n];
+        btc_px[last - 6] = 50_000.0;
+        btc_px[last - 5] = 49_500.0;
+        btc_px[last - 4] = 49_200.0;
+        btc_px[last - 3] = 49_000.0;
+        btc_px[last - 2] = 49_500.0;
+        btc_px[last - 1] = 50_000.0;
+        btc_px[last] = 50_500.0; // ret6h = +1.00% (< 2.0%), ret3h = +3.061% (>= 2.5%)
+        let btc_bars = make_bars(&btc_px, 0.002, 100_000_000.0, t0);
+        let btc_ind = compute_indicators(&btc_bars, &[], 0.35, 72);
+        let bar_ts = btc_bars[last].open_time_ms;
+        let bar_close_ms = bar_ts + HOUR_MS;
+
+        let reg = build_btc_regime(&btc_bars, &btc_ind, last, bar_ts, &cfg);
+        assert!((reg.ret6h - 0.01).abs() < 1e-9);
+        assert!(reg.ret3h > 0.03);
+        assert!(reg.b_surge_guard_active, "BTC 3h >= 2.5% must activate b_surge_guard_active even when 6h < 2.0%");
+        assert!(reg.label.contains("B避险 3h+3.1%"), "label should surface 3h trigger: {}", reg.label);
+
+        // Exact +2.50% boundary vs +2.49% below boundary vs 0.0 disabled
+        assert!(cfg.b_surge_guard_triggered(0.025, 0.0045));
+        assert!(!cfg.b_surge_guard_triggered(0.0249, 0.0044));
+        let mut cfg_no_evac = cfg.clone();
+        cfg_no_evac.b_btc_3h_evac_pct = 0.0;
+        assert!(!cfg_no_evac.b_surge_guard_triggered(0.031, 0.01));
+
+        // Build a qualifying Sleeve B rip-short candidate (`XPLUSDT`: below EMA336, 72h >= +6%, daily RSI2 >= 90, funding >= 0)
+        let mut xpl_closes = Vec::with_capacity(n);
+        for i in 0..n {
+            let c = if i < 348 {
+                200.0 - (i as f64) * (100.0 / 348.0)
+            } else {
+                100.0 + ((i - 347) as f64) * (10.0 / 72.0)
+            };
+            xpl_closes.push(c);
+        }
+        let xpl_bars = make_bars(&xpl_closes, 0.015, 5_000_000.0, t0);
+        let xpl_fund = vec![(xpl_bars[last].open_time_ms, 0.0001)];
+        let xpl_ind = compute_indicators(&xpl_bars, &xpl_fund, 0.35, 72);
+
+        // Sanity: without 3h evac guard, XPLUSDT WOULD qualify as a ready Sleeve B signal
+        let reg_no_evac = build_btc_regime(&btc_bars, &btc_ind, last, bar_ts, &cfg_no_evac);
+        assert!(!reg_no_evac.b_surge_guard_active);
+        let (sig_unblocked, tag_unblocked) = detect_sleeve_b("XPLUSDT", &xpl_bars, &xpl_ind, last, &reg_no_evac, &cfg_no_evac);
+        assert_eq!(tag_unblocked, "ok");
+        assert!(sig_unblocked.is_some());
+
+        // With unified V3.6.3 guard, XPLUSDT is blocked in both detector and radar
+        let (sig_blocked, tag_blocked) = detect_sleeve_b("XPLUSDT", &xpl_bars, &xpl_ind, last, &reg, &cfg);
+        assert!(sig_blocked.is_none());
+        assert_eq!(tag_blocked, "b_surge_blocked");
+
+        let top = vec!["XPLUSDT".to_string()];
+        let mut sliced = HashMap::new();
+        sliced.insert("XPLUSDT".to_string(), (xpl_bars.as_slice(), xpl_ind, last));
+        let (radar, ready_n, _) = build_candidate_radar(
+            &top,
+            &Vec::new(),
+            &sliced,
+            &HashMap::new(),
+            &reg,
+            &cfg,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            bar_close_ms,
+        );
+        assert_eq!(ready_n, 0);
+        assert!(radar.iter().any(|r| r.symbol == "XPLUSDT" && r.status == "blocked" && r.blocker == "BTC急拉避险"));
+
+        // Full same-bar integration check (Shadow + Live):
+        // 1) Underwater open B short (`FETUSDT`) evacuates via `B_V_EXIT`;
+        // 2) Pre-existing unfilled resting B pending (`OLD_BPENDUSDT`) is cancelled, while A pending (`A_PENDUSDT`) stays;
+        // 3) New B candidate (`XPLUSDT`) is NOT placed in the same bar (`allow_new_signals = true`).
+        let mut fet_px = vec![10.0; n];
+        fet_px[last] = 10.35; // underwater short
+        let other_px = vec![20.0; n];
+
+        let mut bars_by_sym: HashMap<String, Vec<Bar1h>> = HashMap::new();
+        bars_by_sym.insert("BTCUSDT".into(), btc_bars);
+        bars_by_sym.insert("XPLUSDT".into(), xpl_bars);
+        bars_by_sym.insert("FETUSDT".into(), make_bars(&fet_px, 0.005, 25_000_000.0, t0));
+        bars_by_sym.insert("OLD_BPENDUSDT".into(), make_bars(&other_px, 0.005, 25_000_000.0, t0));
+        bars_by_sym.insert("A_PENDUSDT".into(), make_bars(&other_px, 0.005, 25_000_000.0, t0));
+
+        let mut funding_by_sym: HashMap<String, Vec<(i64, f64)>> = HashMap::new();
+        funding_by_sym.insert("XPLUSDT".into(), xpl_fund);
+        let asset_cls: HashMap<String, String> = bars_by_sym.keys().map(|k| (k.clone(), "crypto".into())).collect();
+
+        let fet_pos = OpenPosition {
+            sleeve: "B".into(),
+            symbol: "FETUSDT".into(),
+            asset_class: "crypto".into(),
+            side: -1,
+            entry_ts: bar_ts - 4 * HOUR_MS,
+            last_fund_ts: bar_ts - 4 * HOUR_MS,
+            entry_px: 10.0,
+            mark_px: 10.0,
+            qty: 100.0,
+            orig_qty: 100.0,
+            notional: 1_000.0,
+            risk_usd: 100.0,
+            sl_px: 11.0,
+            tp_px: 9.6,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            tp1_qty: 0.0,
+            tp2_qty: 0.0,
+            sl_pct: 0.10,
+            tp_pct: 0.04,
+            max_hold_bars: 96,
+            max_hold_hours: 96,
+            hold_bars: 4,
+            hold_hours: 4,
+            fee_usd: 0.2,
+            funding_usd: 0.0,
+            unreal_pnl: 0.0,
+            unreal_r: 0.0,
+            progress_pct: 0.0,
+            reason: "test".into(),
+            sl_order_id: Some(11),
+            tp_order_id: Some(12),
+            tp2_order_id: None,
+            tp1_filled: false,
+            tp2_filled: false,
+            tp1_fill_px: 0.0,
+            tp1_filled_qty: 0.0,
+            partial_realized_pnl: 0.0,
+            partial_exit_fee: 0.0,
+            is_live: false,
+            ema_exit_px: 0.0,
+            ema_exit_period: 0,
+            ema_min_hold: 0,
+        };
+
+        let make_pend = |sleeve: &str, sym: &str, side: i8, lim: f64, sl: f64, tp: f64| PendingOrder {
+            sleeve: sleeve.into(),
+            symbol: sym.into(),
+            side,
+            limit_px: lim,
+            mark_px: 20.0,
+            dist_to_fill_pct: 10.0,
+            sl_px: sl,
+            tp_px: tp,
+            tp2_px: 0.0,
+            tp1_frac: 1.0,
+            sl_pct: 8.0,
+            tp_pct: 4.0,
+            expire_hours: 12,
+            max_hold_bars: 96,
+            age_hours: 2,
+            score: 0.10,
+            funding_bp: 1.0,
+            created_ts: bar_ts - 2 * HOUR_MS,
+            reason: "resting".into(),
+            exchange_order_id: None,
+            client_order_id: None,
+            order_qty: 0.0,
+            signal_close: 20.0,
+            risk_mult: 1.0,
+        };
+
+        // Shadow path
+        let mut sh_cfg = cfg.clone();
+        sh_cfg.mode = "shadow".into();
+        let mut sh_st = LimitOcoState::new_with_config(sh_cfg, bar_ts - 5 * HOUR_MS);
+        sh_st.positions.insert("FETUSDT".into(), fet_pos.clone());
+        sh_st.pending.insert("OLD_BPENDUSDT".into(), make_pend("B", "OLD_BPENDUSDT", -1, 23.0, 25.0, 22.0));
+        sh_st.pending.insert("A_PENDUSDT".into(), make_pend("A", "A_PENDUSDT", 1, 17.5, 16.0, 20.5));
+        sh_st.process_closed_bar_with_opts(bar_ts, &bars_by_sym, &funding_by_sym, &asset_cls, None, true);
+
+        assert!(!sh_st.positions.contains_key("FETUSDT"), "FETUSDT must evacuate on B_V_EXIT");
+        assert_eq!(sh_st.trades.len(), 1);
+        assert_eq!(sh_st.trades[0].reason, "B_V_EXIT");
+        assert!(!sh_st.pending.contains_key("OLD_BPENDUSDT"), "resting B pending order must cancel on B_V_EXIT");
+        assert!(sh_st.pending.contains_key("A_PENDUSDT"), "non-B pending order must remain untouched");
+        assert!(!sh_st.pending.contains_key("XPLUSDT"), "new B entry must be blocked on same bar as B_V_EXIT");
+        assert!(sh_st.funnel.b_surge_blocked >= 1);
+
+        // Live path (`evaluate_live_closed_bar_exits` + `scan_closed_bar_signals` on the same bar)
+        let mut live_cfg = cfg.clone();
+        live_cfg.mode = "live".into();
+        let mut live_st = LimitOcoState::new_with_config(live_cfg, bar_ts - 5 * HOUR_MS);
+        let mut live_fet = fet_pos;
+        live_fet.is_live = true;
+        live_st.positions.insert("FETUSDT".into(), live_fet);
+        let exits = live_st.evaluate_live_closed_bar_exits(bar_ts, &bars_by_sym, true);
+        assert_eq!(exits, vec![("FETUSDT".to_string(), "B_V_EXIT".to_string())]);
+        live_st.positions.remove("FETUSDT"); // simulate executed evacuation freeing B slot before scan
+        let live_sigs = live_st.scan_closed_bar_signals(bar_ts, &bars_by_sym, &funding_by_sym, &asset_cls, true);
+        assert!(
+            live_sigs.iter().all(|s| s.sleeve != "B"),
+            "live signal scan must emit zero Sleeve B orders in the same hour B_V_EXIT fired"
+        );
+    }
 }

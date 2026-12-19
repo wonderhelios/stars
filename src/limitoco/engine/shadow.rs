@@ -295,6 +295,32 @@ impl LimitOcoState {
             self.pending.insert(sym, pend);
         }
 
+        // 2b. V3.6.3: BTC 3h 急拉触发撤离门控时，同步撤销在途未成交的策略 B 做空挂单
+        if self.config.b_evac_triggered(btc_ctx.ret3h) {
+            let b_pends: Vec<String> = self
+                .pending
+                .iter()
+                .filter(|(_, p)| p.sleeve == "B")
+                .map(|(s, _)| s.clone())
+                .collect();
+            for sym in b_pends {
+                self.pending.remove(&sym);
+                self.funnel.expired += 1;
+                self.log_event(
+                    bar_close_ms,
+                    "EXPIRED",
+                    &sym,
+                    "B",
+                    format!(
+                        "[B] {} 触发 BTC3h急拉避险 (BTC3h {:+.2}% ≥ {:.1}%)，撤销在途未成交做空挂单",
+                        sym,
+                        btc_ctx.ret3h * 100.0,
+                        self.config.b_btc_3h_evac_pct * 100.0
+                    ),
+                );
+            }
+        }
+
         // 3. Dynamic Top-80 (A/B/C) + Top-150 crypto excl. BTC/ETH (D) ranking & new closed-bar signal generation
         let ranked = rank_universe(&sliced, asset_class_by_sym, &self.config);
         self.update_universe_preview_and_radar(

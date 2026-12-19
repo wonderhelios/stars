@@ -630,6 +630,13 @@ impl LimitOcoConfig {
         self.b_btc_3h_evac_pct > 0.0 && btc_ret3h.is_finite() && btc_ret3h >= self.b_btc_3h_evac_pct
     }
 
+    /// 策略 B 急拉避险统一门控（V3.6.3）：BTC 6h 涨幅达 `b_btc_surge_guard_pct` 或 BTC 3h 涨幅触发 `b_evac_triggered` 时统一拦截新开 B 单，
+    /// 杜绝 `B_V_EXIT` 平仓同一整点反手重开新 B 空单。
+    pub fn b_surge_guard_triggered(&self, btc_ret3h: f64, btc_ret6h: f64) -> bool {
+        (self.b_btc_surge_guard_pct > 0.0 && btc_ret6h.is_finite() && btc_ret6h >= self.b_btc_surge_guard_pct)
+            || self.b_evac_triggered(btc_ret3h)
+    }
+
     /// 策略 D 在当前 BTC 宏观体制下的风险缩放倍数（V3.6：`btc_ema168 < btc_ema336` 时按 `d_btc_down_scale` 缩放，否则 1.0）。
     /// EMA 尚未就绪（<= 0 或非有限数）时保守返回 1.0，避免冷启动误触发。
     pub fn d_regime_risk_scale(&self, btc_ema168: f64, btc_ema336: f64) -> f64 {
